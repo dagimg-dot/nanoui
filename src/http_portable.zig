@@ -202,7 +202,7 @@ pub fn fetch(gpa: std.mem.Allocator, req: http.Request, answer: *http.Answer, ct
 /// The main thread's queue is there (GLib loaded; Windows' message window).
 fn canPost() bool {
     return switch (builtin.os.tag) {
-        .linux => if (builtin.abi.isAndroid()) @import("android/activity.zig").looper != null else @import("linux/gtk.zig").load(),
+        .linux => if (builtin.abi.isAndroid()) @import("android/activity.zig").looper != null else if (@import("build_options").wayland) true else @import("linux/gtk.zig").load(),
         .windows => if (@import("windows/fdwatch.zig").prepare()) true else |_| false,
         else => false,
     };
@@ -217,6 +217,8 @@ fn post(ctx: *anyopaque, deliver: *const fn (?*anyopaque) callconv(.c) void) voi
                 _ = @import("android/calls.zig").after(0, ctx, deliver);
                 return;
             }
+        } else if (@import("build_options").wayland) {
+            if (@import("wayland/loop.zig").onMain(ctx, deliver)) return;
         } else if (@import("linux/gtk.zig").load()) return @import("linux/app.zig").App.after(0, ctx, deliver),
         .windows => if (@import("windows/fdwatch.zig").post(ctx, deliver)) return,
         else => {},
