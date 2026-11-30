@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 
 pub const os = builtin.os.tag;
 const android = builtin.abi.isAndroid();
+const wayland = os == .linux and !android and @import("build_options").wayland;
 
 extern "c" fn CFRunLoopRunInMode(mode: *const anyopaque, seconds: f64, return_after: bool) i32;
 extern "c" const kCFRunLoopDefaultMode: *const anyopaque;
@@ -16,7 +17,7 @@ extern "c" const kCFRunLoopDefaultMode: *const anyopaque;
 pub fn runFor(seconds: f64) void {
     switch (os) {
         .macos, .ios => _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false),
-        .linux => if (android) androidRunFor(seconds) else @import("linux/loop.zig").runFor(seconds),
+        .linux => if (android) androidRunFor(seconds) else if (wayland) @import("wayland/loop.zig").runFor(seconds) else @import("linux/loop.zig").runFor(seconds),
         .windows => @import("windows/loop.zig").runFor(seconds),
         else => {},
     }
@@ -46,6 +47,7 @@ pub fn runUntil(seconds: f64, flag: *const std.atomic.Value(bool)) void {
 pub fn wakeMain() void {
     switch (os) {
         .macos, .ios => @import("objc.zig").dispatchMain(null, stopMainLoop),
+        .linux => if (wayland) @import("wayland/loop.zig").wake(),
         else => {},
     }
 }
@@ -59,7 +61,7 @@ pub fn clipboardWrite(text: []const u8) void {
     switch (os) {
         .macos => @import("desktop.zig").clipboard.writeText(text),
         .ios => @import("ios/desktop.zig").clipboard.writeText(text),
-        .linux => if (android) @import("android/desktop.zig").clipboard.writeText(text) else @import("linux/desktop.zig").clipboard.writeText(text),
+        .linux => if (android) @import("android/desktop.zig").clipboard.writeText(text) else if (wayland) @import("wayland/desktop.zig").clipboard.writeText(text) else @import("linux/desktop.zig").clipboard.writeText(text),
         .windows => @import("windows/desktop.zig").clipboard.writeText(text),
         else => {},
     }

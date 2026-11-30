@@ -24,6 +24,9 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption(bool, "portable", portable);
     options.addOption(bool, "in_rt", false);
+    // Native UI on Wayland through nanoui's own client (src/wayland/), no GTK.
+    const wayland = b.option(bool, "wayland", "On Linux, open windows on Wayland directly instead of through GTK") orelse false;
+    options.addOption(bool, "wayland", wayland);
     // The one place the version is kept: build.zig.zon (tools/version.sh).
     const version = @import("build.zig.zon").version;
     options.addOption([]const u8, "version", version);
@@ -50,6 +53,7 @@ pub fn build(b: *std.Build) void {
         const rt_options = b.addOptions();
         rt_options.addOption(bool, "portable", portable);
         rt_options.addOption(bool, "in_rt", true);
+        rt_options.addOption(bool, "wayland", false);
         rt_options.addOption([]const u8, "version", @import("build.zig.zon").version);
         const rt_mod = b.createModule(.{
             .root_source_file = b.path("src/rt.zig"),
@@ -280,6 +284,8 @@ pub fn build(b: *std.Build) void {
     if (!target.result.abi.isAndroid()) {
         for ([_][]const u8{ "access", "collection-picker", "picker-async", "document-input", "custom-editor", "clipboard", "backdrop" }) |name| {
             if (!desktop and (std.mem.eql(u8, name, "clipboard") or std.mem.eql(u8, name, "backdrop"))) continue;
+            // The Wayland client blurs nothing behind a window.
+            if (wayland and std.mem.eql(u8, name, "backdrop")) continue;
             const example_test = b.addTest(.{ .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
                 .target = target,

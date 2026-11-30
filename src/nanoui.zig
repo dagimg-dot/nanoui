@@ -25,6 +25,8 @@ comptime {
 const mac = builtin.os.tag == .macos;
 /// Android is Linux to Zig; nanoui's own there (`src/android/`).
 const is_android = builtin.abi.isAndroid();
+/// Linux's windows on Wayland directly (`-Dwayland`), not through GTK.
+pub const wayland = builtin.os.tag == .linux and !is_android and @import("build_options").wayland;
 const plat = switch (builtin.os.tag) {
     .macos => struct {
         pub const app = @import("app.zig");
@@ -43,6 +45,14 @@ const plat = switch (builtin.os.tag) {
         pub const dialog = @import("android/dialog.zig");
         pub const desktop = @import("android/desktop.zig");
         pub const fdwatch = @import("android/fdwatch.zig");
+    } else if (wayland) struct {
+        pub const app = @import("wayland/app.zig");
+        pub const window = @import("wayland/window.zig");
+        pub const menu = @import("menu_accel.zig");
+        pub const tray = @import("tray_none.zig");
+        pub const dialog = @import("linux/dialog.zig");
+        pub const desktop = @import("wayland/desktop.zig");
+        pub const fdwatch = @import("wayland/fdwatch.zig");
     } else struct {
         pub const app = @import("linux/app.zig");
         pub const window = @import("linux/window.zig");
@@ -296,6 +306,10 @@ test {
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("android/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
     }
+    // The Wayland client's platform-free parts, built with or without -Dwayland.
+    if (builtin.os.tag == .linux and !is_android) {
+        inline for (.{ @import("wayland/wire.zig"), @import("wayland/damage.zig"), @import("wayland/chrome.zig"), @import("wayland/portal.zig"), @import("wayland/xkb.zig"), @import("wayland/loop.zig") }) |m| _ = m;
+    }
     if (builtin.os.tag == .ios) {
         inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/surface_display.zig"), @import("ios/keys.zig"), @import("ios/touch.zig"), @import("ios/access.zig") }) |m| std.testing.refAllDecls(m);
         _ = @import("ios/access.zig");
@@ -403,17 +417,18 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page.zig");
         if (builtin.os.tag == .linux) _ = @import("page_file_drag.zig");
         if (builtin.os.tag == .linux) _ = @import("page_webkitgtk_file_drag.zig");
+        // From here, pages of GTK's own app, which the Wayland client hasn't.
         // `PageOptions.download` in WebKitGTK, end to end.
-        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
-        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
+        if (builtin.os.tag == .linux and !wayland) _ = @import("linux/tests_page_download.zig");
+        if (builtin.os.tag == .linux and !wayland) _ = @import("linux/tests_page_download_more.zig");
         // What a page's `prefers-color-scheme` says of its window's theme.
-        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_theme.zig");
-        if (builtin.os.tag == .linux) _ = @import("tests_page_request.zig");
+        if (builtin.os.tag == .linux and !wayland) _ = @import("linux/tests_page_theme.zig");
+        if (builtin.os.tag == .linux and !wayland) _ = @import("tests_page_request.zig");
         // Its headers where one load replaces another, in WebKitGTK's own order.
-        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_request.zig");
-        if (builtin.os.tag == .linux) _ = @import("tests_page_nav_policy.zig");
+        if (builtin.os.tag == .linux and !wayland) _ = @import("linux/tests_page_request.zig");
+        if (builtin.os.tag == .linux and !wayland) _ = @import("tests_page_nav_policy.zig");
         // `requestIdleCallback`, which the bridge supplies.
-        if (builtin.os.tag == .linux) _ = @import("tests_page_idle.zig");
+        if (builtin.os.tag == .linux and !wayland) _ = @import("tests_page_idle.zig");
         return;
     }
     // Analyze every declaration, used by an example or not.
