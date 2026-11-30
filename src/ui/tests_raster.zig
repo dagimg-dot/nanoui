@@ -519,3 +519,61 @@ test "CPU color glyphs sample the picture atlas and preserve text fade" {
     }, 1, .{ 0, 0, 2, 1 });
     try testing.expectEqual([8]u8{ 12, 96, 220, 255, 6, 48, 110, 128 }, bytes);
 }
+
+test "filling solid runs and skipping hidden boxes make the general path's pixels" {
+    const gpa = testing.allocator;
+    const gpu = @import("gpu.zig");
+    const w = 120;
+    const h = 90;
+    const fast = try gpa.alloc(u8, w * h * 4);
+    defer gpa.free(fast);
+    const slow = try gpa.alloc(u8, w * h * 4);
+    defer gpa.free(slow);
+    const round: f32 = 15 * 4096 + 10;
+    const boxes = [_]gpu.Instance{
+        .{ .rect = .{ 0, 0, 80, 60 }, .color = .{ 0.1, 0.1, 0.12, 1 } },
+        .{ .rect = .{ 4, 4, 70, 50 }, .color = .{ 0.2, 0.2, 0.25, 1 }, .radius = 8, .border_width = 1, .border_color = .{ 0.5, 0.5, 0.5, 1 } },
+        .{ .rect = .{ 8, 8, 40, 30 }, .color = .{ 0.9, 0.3, 0.1, 0.5 }, .radius = 3 },
+        .{ .rect = .{ 10, 20, 60, 30 }, .color = .{ 0.3, 0.6, 0.9, 1 }, .clip = .{ 12, 22, 50, 46 }, .clip_round = round },
+        .{ .rect = .{ 30.3, 10.7, 20.4, 12.2 }, .color = .{ 1, 1, 1, 1 } },
+        // Turning, breathing, and in a group half there: none hides what is under it.
+        .{ .rect = .{ 0, 0, 120, 90 }, .color = .{ 0.1, 0.4, 0.4, 1 }, .xf = .{ 0, 1, 60, 45 } },
+        .{ .rect = .{ 0, 0, 120, 90 }, .color = .{ 0.4, 0.4, 0.1, 1 }, .xf = .{ 0, 0, 60, 45 }, .pulse = .{ 2, 0.1, 0.4, 0 } },
+        .{ .kind = gpu.Kind.layer_begin, .rect = .{ 0, 0, 120, 90 }, .color = .{ 1, 1, 1, 1 } },
+        .{ .rect = .{ 0, 0, 120, 90 }, .color = .{ 0.8, 0.8, 0.8, 1 } },
+        .{ .kind = gpu.Kind.layer_end, .rect = .{ 0, 0, 120, 90 }, .color = .{ 1, 1, 1, 0.5 } },
+        // Circular corners are a negative radius.
+        .{ .rect = .{ 0, 0, 60, 60 }, .color = .{ 0.7, 0.2, 0.6, 1 }, .clip = .{ 5, 5, 55, 45 }, .clip_round = -round },
+        .{ .rect = .{ 0, 40, 80, 20 }, .color = .{ 0.2, 0.8, 0.2, 1 }, .uv = .{ 0, 1, 255 * 256 + 255, 0 } },
+    };
+    const mask: raster.Mask = .{ .pixels = &.{}, .size = 0 };
+    for ([_]f32{ 1, 1.5, 2 }) |scale| {
+        for ([_][4]usize{ .{ 0, 0, w, h }, .{ 20, 20, 40, 30 }, .{ 0, 0, 30, 25 }, .{ 50, 30, 120, 90 } }) |region| {
+            @memset(fast, 0x55);
+            @memset(slow, 0x55);
+            raster.shortcuts = true;
+            raster.drawRegion(.{ .bytes = fast, .width = w, .height = h }, &boxes, mask, .{}, scale, .{ .r = 1, .g = 1, .b = 1 }, region);
+            raster.shortcuts = false;
+            raster.drawRegion(.{ .bytes = slow, .width = w, .height = h }, &boxes, mask, .{}, scale, .{ .r = 1, .g = 1, .b = 1 }, region);
+            raster.shortcuts = true;
+            try testing.expectEqualSlices(u8, slow, fast);
+        }
+    }
+}
+
+test "a frame of widgets comes out the same with the shortcuts as without" {
+    if (!@import("text.zig").portable) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var s: Scene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, Scene.view), .{ .width = 360, .height = 300 });
+    defer t.deinit();
+    t.settle(1);
+    const fast = try t.render(gpa);
+    defer fast.deinit(gpa);
+    raster.shortcuts = false;
+    defer raster.shortcuts = true;
+    const slow = try t.render(gpa);
+    defer slow.deinit(gpa);
+    try testing.expectEqualSlices(u8, slow.bytes, fast.bytes);
+}
