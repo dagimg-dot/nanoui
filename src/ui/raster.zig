@@ -69,10 +69,12 @@ pub fn drawRegion(out: gpu.Pixels, instances: []const gpu.Instance, mask: Mask, 
         return;
     };
 
-    var job: Band = .{ .out = out, .instances = instances, .mask = mask, .pictures = pictures, .scale = scale, .clear = @bitCast(px), .region = region };
+    // What a box covering the whole region hides is not drawn.
+    const from = coveredFrom(out, instances, scale, region);
+    var job: Band = .{ .out = out, .instances = instances, .mask = mask, .pictures = pictures, .scale = scale, .clear = if (from == null) @bitCast(px) else null, .region = region };
     // Glass reads what's drawn beyond its band: the bands meet before each
     // pane, which one thread draws.
-    var start: usize = 0;
+    var start: usize = from orelse 0;
     while (true) {
         var end = start;
         while (end < instances.len and instances[end].kind != gpu.Kind.glass) end += 1;
@@ -430,6 +432,97 @@ fn mixColor(a: [4]f32, b: [4]f32, t_in: f32) [4]f32 {
     return .{ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t };
 }
 
+/// Where a box is wholly its fill, with no edge, corner or border: the
+/// rows and columns whose pixel centers are within `solid` of the edges.
+const Inside = struct {
+    cx: f32,
+    cy: f32,
+    /// Half the solid part's width and height (points); not positive, none.
+    sw: f32,
+    sh: f32,
+    inv: f32,
+
+    fn of(i: *const gpu.Instance, scale: f32) Inside {
+        const hw = i.rect[2] * 0.5;
+        const hh = i.rect[3] * 0.5;
+        const r_abs = @min(@abs(i.radius), @min(hw, hh));
+        const r: f32 = if (i.radius < 0) -r_abs else r_abs;
+        const has_border = i.border_width > 0 and i.border_color[3] > 0;
+        const corner_ext: f32 = if (r > 0) 1.52866495 * r else r_abs;
+        const solid = @max(corner_ext, if (has_border) i.border_width else 0) + 2 / scale;
+        return .{ .cx = i.rect[0] + hw, .cy = i.rect[1] + hh, .sw = hw - solid, .sh = hh - solid, .inv = 1 / scale };
+    }
+
+    fn center(self: Inside, p: usize) f32 {
+        return (@as(f32, @floatFromInt(p)) + 0.5) * self.inv;
+    }
+
+    fn row(self: Inside, y: usize) bool {
+        return @abs(self.center(y) - self.cy) < self.sh;
+    }
+
+    fn col(self: Inside, x: usize) bool {
+        return @abs(self.center(x) - self.cx) < self.sw;
+    }
+
+    /// The columns of `lo..hi` inside: one run, as `col` holds on an interval.
+    fn cols(self: Inside, lo: usize, hi: usize) [2]usize {
+        if (self.sw <= 0 or hi <= lo) return .{ lo, lo };
+        const s = 1 / self.inv;
+        const guess = std.math.clamp(@ceil((self.cx - self.sw) * s - 0.5), @as(f32, @floatFromInt(lo)), @as(f32, @floatFromInt(hi)));
+        var a: usize = @intFromFloat(guess);
+        while (a > lo and self.col(a - 1)) a -= 1;
+        while (a < hi and !self.col(a)) a += 1;
+        if (a == hi) return .{ lo, lo };
+        const guess_end = std.math.clamp(@floor((self.cx + self.sw) * s - 0.5) + 1, @as(f32, @floatFromInt(a)), @as(f32, @floatFromInt(hi)));
+        var e: usize = @intFromFloat(guess_end);
+        while (e < hi and self.col(e)) e += 1;
+        while (e > a and !self.col(e - 1)) e -= 1;
+        return .{ a, e };
+    }
+};
+
+/// A row inside a rounded clip's straight part: `clipCover` is 1 all along it.
+pub fn clipRowWhole(i: *const gpu.Instance, wy: f32) bool {
+    if (i.clip_round <= 0) return true;
+    const round = gpu.clipCorners(i.clip_round);
+    const c = i.clip;
+    const hw = (c[2] - c[0]) * 0.5;
+    const hh = (c[3] - c[1]) * 0.5;
+    const r = @min(round.radius, @min(hw, hh));
+    const reach = @min(1.52866495 * r, @max(hw, hh));
+    return wy > c[1] + reach and wy < c[3] - reach;
+}
+
+/// The box whose pixels alone make every pixel of `region`, whatever was
+/// drawn there before: unrotated, a flat opaque fill, its solid inside
+/// over all of `region`, and nothing of its clip's corners cutting it.
+fn covers(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, region: [4]usize) bool {
+    if (i.kind != gpu.Kind.quad or i.xf[0] != 0 or gpu.hasMatrix(i)) return false;
+    if (i.uv[1] > 0.5 or i.color[3] != 1) return false;
+    const b = bounds(out, i, scale) orelse return false;
+    if (b[0] > region[0] or b[1] > region[1] or b[2] < region[2] or b[3] < region[3]) return false;
+    const in = Inside.of(i, scale);
+    if (!in.row(region[1]) or !in.row(region[3] - 1) or !in.col(region[0]) or !in.col(region[2] - 1)) return false;
+    return clipRowWhole(i, in.center(region[1])) and clipRowWhole(i, in.center(region[3] - 1));
+}
+
+/// Where in `instances` drawing `region` can start: after the last box
+/// that covers it all (`covers`), which is then drawn first and needs no
+/// clear under it. Null: from the start, cleared.
+fn coveredFrom(out: gpu.Pixels, instances: []const gpu.Instance, scale: f32, region: [4]usize) ?usize {
+    if (!shortcuts or region[2] <= region[0] or region[3] <= region[1]) return null;
+    var k = instances.len;
+    while (k > 0) {
+        k -= 1;
+        if (covers(out, &instances[k], scale, region)) return k;
+    }
+    return null;
+}
+
+/// Off, every pixel takes the general path (tests compare the two).
+pub var shortcuts = true;
+
 fn quad(out: gpu.Pixels, i: *const gpu.Instance, gradients: []const [4]f32, scale: f32, b: [4]usize) void {
     const hw = i.rect[2] * 0.5;
     const hh = i.rect[3] * 0.5;
@@ -451,13 +544,27 @@ fn quad(out: gpu.Pixels, i: *const gpu.Instance, gradients: []const [4]f32, scal
     const inv = 1 / scale;
     const local_px = pixelAt(i, inv);
     const rot = i.xf[0] != 0 or gpu.hasMatrix(i);
+    const inside = Inside.of(i, scale);
     for (b[1]..b[3]) |y| {
         const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
         const row = y * out.width * 4;
         const inner_y = !rot and @abs(wy - cy) < hh - solid;
         if (grad and !rot) c = mixColor(i.color, bottom, (wy - i.rect[1]) / @max(i.rect[3], 1e-4));
         if (stops and !rot) c = gpu.gradientAt(gradients, i.uv, wy - i.rect[1]);
-        for (b[0]..b[2]) |x| {
+        // The fill's run along the row, all one color: blended once, and
+        // when opaque, set.
+        const run: [2]usize = if (shortcuts and inner_y and clipRowWhole(i, wy)) inside.cols(b[0], b[2]) else .{ b[0], b[0] };
+        if (run[1] > run[0] and c[3] > 0) {
+            const a = c[3];
+            if (a == 1) {
+                var px: [4]u8 = .{ 0, 0, 0, 0 };
+                blend(&px, 0, c[0], c[1], c[2], 1);
+                const words: []u32 = @alignCast(std.mem.bytesAsSlice(u32, out.bytes[row .. row + out.width * 4]));
+                @memset(words[run[0]..run[1]], @bitCast(px));
+            } else for (run[0]..run[1]) |x| blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
+        }
+        // The rest, either side of the run, pixel by pixel.
+        for ([2][2]usize{ .{ b[0], run[0] }, .{ run[1], b[2] } }) |part| for (part[0]..part[1]) |x| {
             const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
             const u = unrotate(i, wx, wy);
             if (rot and (u[0] < i.rect[0] or u[1] < i.rect[1] or u[0] > i.rect[0] + i.rect[2] or u[1] > i.rect[1] + i.rect[3])) continue;
@@ -488,7 +595,7 @@ fn quad(out: gpu.Pixels, i: *const gpu.Instance, gradients: []const [4]f32, scal
             }
             const m = coverage * cut;
             blend(out.bytes, row + x * 4, col[0] * m, col[1] * m, col[2] * m, col[3] * m);
-        }
+        };
     }
 }
 

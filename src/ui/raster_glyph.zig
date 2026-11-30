@@ -41,6 +41,7 @@ pub fn glyph(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, scale: f32, b:
     const inv = 1 / scale;
     const c = i.color;
     const rot = i.xf[0] != 0 or gpu.hasMatrix(i);
+    if (raster.shortcuts and !rot and mask.native_pixels.len == 0 and b[2] - b[0] <= max_columns) return upright(out, i, mask, inv, b);
     for (b[1]..b[3]) |y| {
         const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
         const row = y * out.width * 4;
@@ -82,6 +83,65 @@ pub fn glyph(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, scale: f32, b:
                 }
             }
             const a = sample(mask, u, v) * opacity;
+            blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
+        }
+    }
+}
+
+const max_columns = 256;
+
+/// Where a column or row of pixels samples the atlas: the two texels it
+/// lies between and how far along, as `sample` works them out.
+const Tap = struct { lo: usize, hi: usize, t: f32 };
+
+fn tap(mask: Mask, coord: f32) Tap {
+    const s: f32 = @floatFromInt(mask.size);
+    const f = coord * s - 0.5;
+    const f0 = @floor(f);
+    const max: i64 = @as(i64, mask.size) - 1;
+    return .{
+        .lo = @intCast(std.math.clamp(@as(i64, @intFromFloat(f0)), 0, max)),
+        .hi = @intCast(std.math.clamp(@as(i64, @intFromFloat(f0)) + 1, 0, max)),
+        .t = f - f0,
+    };
+}
+
+/// `glyph` for an unrotated quad of the atlas's coverage: the same pixels,
+/// with what depends only on the column (where it samples, the fade of a
+/// truncated line) or only on the row worked out once, not per pixel.
+fn upright(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, inv: f32, b: [4]usize) void {
+    const c = i.color;
+    const n: usize = mask.size;
+    var cols: [max_columns]Tap = undefined;
+    var fade: [max_columns]f32 = undefined;
+    for (b[0]..b[2], 0..) |x, k| {
+        const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
+        const tx = (wx - i.rect[0]) / i.rect[2];
+        cols[k] = tap(mask, i.uv[0] + (i.uv[2] - i.uv[0]) * tx);
+        fade[k] = if (i.border_width > 0) std.math.clamp((i.radius - wx) / i.border_width, 0, 1) else 1;
+    }
+    for (b[1]..b[3]) |y| {
+        const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
+        const ty = (wy - i.rect[1]) / i.rect[3];
+        const r = tap(mask, i.uv[1] + (i.uv[3] - i.uv[1]) * ty);
+        const top_row = mask.pixels[r.lo * n ..];
+        const bottom_row = mask.pixels[r.hi * n ..];
+        const whole = raster.clipRowWhole(i, wy);
+        const row = y * out.width * 4;
+        for (b[0]..b[2], 0..) |x, k| {
+            const t = cols[k];
+            const a0 = @as(f32, @floatFromInt(top_row[t.lo]));
+            const b0 = @as(f32, @floatFromInt(top_row[t.hi]));
+            const c0 = @as(f32, @floatFromInt(bottom_row[t.lo]));
+            const d0 = @as(f32, @floatFromInt(bottom_row[t.hi]));
+            const top = a0 + (b0 - a0) * t.t;
+            const bottom = c0 + (d0 - c0) * t.t;
+            const coverage = (top + (bottom - top) * r.t) / 255;
+            if (coverage <= 0) continue;
+            const cut: f32 = if (whole) 1 else clipCover(i, (@as(f32, @floatFromInt(x)) + 0.5) * inv, wy, inv);
+            var opacity = c[3] * cut;
+            if (i.border_width > 0) opacity *= fade[k];
+            const a = coverage * opacity;
             blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
         }
     }
