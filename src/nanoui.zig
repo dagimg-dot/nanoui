@@ -24,6 +24,8 @@ comptime {
 const mac = builtin.os.tag == .macos;
 /// Android is Linux to Zig; nanoui's own there (`src/android/`).
 const is_android = builtin.abi.isAndroid();
+/// Linux's windows on Wayland directly (`-Dwayland`), not through GTK.
+pub const wayland = builtin.os.tag == .linux and !is_android and @import("build_options").wayland;
 const plat = switch (builtin.os.tag) {
     .macos => struct {
         pub const app = @import("app.zig");
@@ -42,6 +44,14 @@ const plat = switch (builtin.os.tag) {
         pub const dialog = @import("android/dialog.zig");
         pub const desktop = @import("android/desktop.zig");
         pub const fdwatch = @import("android/fdwatch.zig");
+    } else if (wayland) struct {
+        pub const app = @import("wayland/app.zig");
+        pub const window = @import("wayland/window.zig");
+        pub const menu = @import("menu_accel.zig");
+        pub const tray = @import("tray_none.zig");
+        pub const dialog = @import("linux/dialog.zig");
+        pub const desktop = @import("wayland/desktop.zig");
+        pub const fdwatch = @import("wayland/fdwatch.zig");
     } else struct {
         pub const app = @import("linux/app.zig");
         pub const window = @import("linux/window.zig");
@@ -202,6 +212,10 @@ test {
         inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/egl.zig"), @import("android/jni.zig") }) |m| std.testing.refAllDecls(m);
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("android/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
+    }
+    // The Wayland client's platform-free parts, built with or without -Dwayland.
+    if (builtin.os.tag == .linux and !is_android) {
+        inline for (.{ @import("wayland/wire.zig"), @import("wayland/damage.zig"), @import("wayland/chrome.zig"), @import("wayland/portal.zig"), @import("wayland/xkb.zig"), @import("wayland/loop.zig") }) |m| _ = m;
     }
     if (builtin.os.tag == .ios) {
         inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/keys.zig"), @import("ios/touch.zig") }) |m| std.testing.refAllDecls(m);

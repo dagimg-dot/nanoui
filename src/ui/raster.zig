@@ -260,7 +260,7 @@ pub inline fn unrotate(i: *const gpu.Instance, wx_in: f32, wy_in: f32) [2]f32 {
 
 /// The pixels an instance covers: its quad (grown for a shadow's blur),
 /// within its clip and the frame.
-fn bounds(out: gpu.Pixels, i: *const gpu.Instance, scale: f32) ?[4]usize {
+pub fn bounds(out: gpu.Pixels, i: *const gpu.Instance, scale: f32) ?[4]usize {
     const grow: f32 = if (i.kind == gpu.Kind.shadow or i.kind == gpu.Kind.shadow_out) i.border_width * 3 else 0;
     var rx0 = i.rect[0] - grow;
     var ry0 = i.rect[1] - grow;

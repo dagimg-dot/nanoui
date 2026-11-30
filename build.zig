@@ -22,6 +22,9 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption(bool, "portable", portable);
     options.addOption(bool, "in_rt", false);
+    // Native UI on Wayland through nanoui's own client (src/wayland/), no GTK.
+    const wayland = b.option(bool, "wayland", "On Linux, open windows on Wayland directly instead of through GTK") orelse false;
+    options.addOption(bool, "wayland", wayland);
     // The one place the version is kept: build.zig.zon (tools/version.sh).
     options.addOption([]const u8, "version", @import("build.zig.zon").version);
 
@@ -37,6 +40,7 @@ pub fn build(b: *std.Build) void {
         const rt_options = b.addOptions();
         rt_options.addOption(bool, "portable", portable);
         rt_options.addOption(bool, "in_rt", true);
+        rt_options.addOption(bool, "wayland", false);
         rt_options.addOption([]const u8, "version", @import("build.zig.zon").version);
         const rt_mod = b.createModule(.{
             .root_source_file = b.path("src/rt.zig"),
