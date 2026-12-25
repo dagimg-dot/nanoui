@@ -91,6 +91,9 @@ pub const TextSystem = struct {
     fonts_seen: u64 = 0,
     layouts: types.IdMap(Layout) = .empty,
     previous: types.IdMap(Layout) = .empty,
+    /// Glyphs in `layouts`. A paragraph being typed in is shaped anew each
+    /// key, so a long one fills memory long before it fills the map.
+    kept_glyphs: usize = 0,
     wraps: @import("wrap_cache.zig").WrapCache(Line) = .{},
     family: ?[]const u8 = null,
     mono_family: ?[]const u8 = null,
@@ -250,7 +253,8 @@ pub const TextSystem = struct {
     pub fn beginFrame(self: *TextSystem) void {
         self.atlas.reset_during_frame = false;
         self.syncFonts();
-        if (self.layouts.count() >= 4096) {
+        if (self.layouts.count() >= 4096 or self.kept_glyphs >= max_kept_glyphs) {
+            self.kept_glyphs = 0;
             freeLayouts(self.gpa, &self.previous);
             std.mem.swap(@TypeOf(self.layouts), &self.layouts, &self.previous);
         }
@@ -341,6 +345,7 @@ pub const TextSystem = struct {
         if (self.layouts.get(k)) |l| return l;
         if (self.previous.fetchRemove(k)) |kv| {
             self.layouts.put(self.gpa, k, kv.value) catch {};
+            self.kept_glyphs += kv.value.glyphs.len;
             return kv.value;
         }
         return null;
@@ -351,6 +356,7 @@ pub const TextSystem = struct {
             self.gpa.free(l.glyphs);
             return .{ .width = l.width, .glyphs = &.{} };
         };
+        self.kept_glyphs += l.glyphs.len;
         return l;
     }
 
@@ -512,6 +518,9 @@ pub const TextSystem = struct {
         return best;
     }
 };
+
+/// About 1.3 MB; twice that with the generation before.
+pub const max_kept_glyphs = 1 << 16;
 
 /// The pen position at byte `at` of a layout.
 fn xAt(lay: Layout, at: usize) f32 {

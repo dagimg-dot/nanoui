@@ -11,6 +11,25 @@ test "a character cut off at a string's end is shaped, not decoded short" {
     try std.testing.expect(w > 0);
 }
 
+test "typing in a long paragraph keeps a bounded number of glyphs" {
+    var ts = tt.TextSystem.init(std.testing.allocator);
+    defer ts.deinit();
+    var buf: [3000]u8 = undefined;
+    for (&buf, 0..) |*b, i| b.* = "some words "[i % 11];
+    for (0..200) |key_press| {
+        ts.beginFrame();
+        const before = ts.width(buf[0 .. 2000 + key_press], .{ .size = 13 });
+        // Cached, and the same when it comes back from the last generation.
+        try std.testing.expectEqual(before, ts.width(buf[0 .. 2000 + key_press], .{ .size = 13 }));
+        var kept: usize = 0;
+        for ([_]*types.IdMap(tt.Layout){ &ts.layouts, &ts.previous }) |map| {
+            var it = map.valueIterator();
+            while (it.next()) |l| kept += l.glyphs.len;
+        }
+        try std.testing.expect(kept <= 2 * (tt.max_kept_glyphs + buf.len));
+    }
+}
+
 test "a closing mark takes the character before it to the next line" {
     var ts = tt.TextSystem.init(std.testing.allocator);
     defer ts.deinit();
