@@ -536,6 +536,7 @@ test {
     _ = @import("tests_field.zig");
     _ = @import("text_selection.zig");
     _ = @import("tests_text_selection.zig");
+    _ = @import("tests_text_tt.zig");
     _ = @import("tests_input.zig");
     _ = @import("tests_key_up.zig");
     _ = @import("tests_backtab.zig");
