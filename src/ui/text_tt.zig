@@ -522,10 +522,15 @@ pub const TextSystem = struct {
 /// About 1.3 MB; twice that with the generation before.
 pub const max_kept_glyphs = 1 << 16;
 
-/// The pen position at byte `at` of a layout.
+/// The pen position at byte `at` of a layout, whose glyphs are in the
+/// order of their bytes. Line breaking asks this for every letter.
 fn xAt(lay: Layout, at: usize) f32 {
-    for (lay.glyphs) |g| if (g.index >= at) return g.x;
-    return lay.width;
+    const n = std.sort.partitionPoint(Glyph, lay.glyphs, at, struct {
+        fn before(byte: usize, g: Glyph) bool {
+            return g.index < byte;
+        }
+    }.before);
+    return if (n < lay.glyphs.len) lay.glyphs[n].x else lay.width;
 }
 
 /// Greedy line breaking over a shaped paragraph.

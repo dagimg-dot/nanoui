@@ -30,6 +30,19 @@ test "typing in a long paragraph keeps a bounded number of glyphs" {
     }
 }
 
+test "the pen position at any byte is that of the first glyph from there on" {
+    var ts = tt.TextSystem.init(std.testing.allocator);
+    defer ts.deinit();
+    const s = "a ሰላም, 中文 and\tthe rest";
+    const lay = ts.layout(s, .{ .size = 13 });
+    for (1..s.len + 1) |at| {
+        const want = for (lay.glyphs) |g| {
+            if (g.index >= at) break g.x;
+        } else lay.width;
+        try std.testing.expectEqual(want, ts.caretX(s, .{ .size = 13 }, at));
+    }
+}
+
 test "a closing mark takes the character before it to the next line" {
     var ts = tt.TextSystem.init(std.testing.allocator);
     defer ts.deinit();
