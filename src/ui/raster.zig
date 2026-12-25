@@ -524,13 +524,14 @@ fn quad(out: gpu.Pixels, i: *const gpu.Instance, gradients: []const [4]f32, scal
         // The rest, either side of the run, pixel by pixel.
         for ([2][2]usize{ .{ b[0], run[0] }, .{ run[1], b[2] } }) |part| for (part[0]..part[1]) |x| {
             const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
-            const u = unrotate(i, wx, wy);
+            // What neither turns nor pulses skips working out that it doesn't.
+            const u: [2]f32 = if (rot) unrotate(i, wx, wy) else .{ wx, wy };
             if (rot and (u[0] < i.rect[0] or u[1] < i.rect[1] or u[0] > i.rect[0] + i.rect[2] or u[1] > i.rect[1] + i.rect[3])) continue;
             if (grad and rot) c = mixColor(i.color, bottom, (u[1] - i.rect[1]) / @max(i.rect[3], 1e-4));
             if (stops and rot) c = gpu.gradientAt(gradients, i.uv, u[1] - i.rect[1]);
             const pxl = u[0] - cx;
             const py = u[1] - cy;
-            const cut = clipAndPulse(i, wx, wy, inv);
+            const cut = if (rot) clipAndPulse(i, wx, wy, inv) else clipCover(i, wx, wy, inv);
             if (inner_y and @abs(pxl) < hw - solid) {
                 const a = c[3] * cut;
                 blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
