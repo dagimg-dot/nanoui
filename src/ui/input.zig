@@ -384,6 +384,9 @@ pub const Input = struct {
     click_count: u32 = 0,
     scroll: types.Point = .{},
     scroll_phase: ScrollPhase = .none,
+    /// `scroll` goes against the fingers' scrolling ("natural scrolling"), for
+    /// a view that follows the fingers. Only Wayland tells it so far. State.
+    scroll_inverted: bool = false,
     /// The wheel's deltas are a trackpad's points, not a mouse's lines.
     precise: bool = false,
     /// The modifier keys alone changed in this event.
