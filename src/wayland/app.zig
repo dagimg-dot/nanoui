@@ -313,9 +313,9 @@ pub const App = struct {
         if (w.surface) |s| s.button(button, pressed, mods(w));
     }
 
-    fn pointerScroll(_: *anyopaque, dy: f64, lines: bool) void {
+    fn pointerScroll(_: *anyopaque, scroll: @import("scroll.zig").Scroll) void {
         const w = pointer_window orelse return;
-        if (w.surface) |s| s.scroll(dy, lines);
+        if (w.surface) |s| s.scroll(scroll);
     }
 
     fn keyboardFocus(ctx: *anyopaque, surface: ?u32) void {

@@ -10,6 +10,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const wire = @import("wire.zig");
 const loop = @import("loop.zig");
+const scroll = @import("scroll.zig");
 const xkb = @import("xkb.zig");
 
 pub const Handler = struct {
@@ -24,8 +25,7 @@ pub const Seat = struct {
     pointer_focus: *const fn (ctx: *anyopaque, surface: ?u32, serial: u32, x: f64, y: f64) void,
     pointer_motion: *const fn (ctx: *anyopaque, x: f64, y: f64) void,
     pointer_button: *const fn (ctx: *anyopaque, button: u32, pressed: bool, serial: u32) void,
-    /// One pointer frame's scroll: lines (wheel notches) or pixels.
-    pointer_scroll: *const fn (ctx: *anyopaque, dy: f64, lines: bool) void,
+    pointer_scroll: *const fn (ctx: *anyopaque, s: scroll.Scroll) void,
     keyboard_focus: *const fn (ctx: *anyopaque, surface: ?u32) void,
     key: *const fn (ctx: *anyopaque, p: xkb.Press, mods: xkb.Mods, repeat: bool) void,
     /// An input method's answer (text-input-v3 `done`): text to insert, and
@@ -69,9 +69,7 @@ pub const Display = struct {
     /// The serial of the last press or key, as a clipboard write needs.
     input_serial: u32 = 0,
     pointer_serial: u32 = 0,
-    scroll: f64 = 0,
-    scroll_lines: f64 = 0,
-    scroll_has_lines: bool = false,
+    scrolling: scroll.Gatherer = .{},
 
     keys: ?xkb.Keyboard = null,
     repeat_rate: i32 = 25,
@@ -271,6 +269,8 @@ pub const Display = struct {
 
     fn pointerEvent(d: *Display, e: wire.Event) void {
         const cb = d.seat_cb orelse return;
+        // Before the pointer has left: it is for where the pointer was.
+        if (d.scrolling.event(e, d.seat_version)) |s| cb.pointer_scroll(cb.ctx, s);
         var r = e.reader();
         switch (e.opcode) {
             0 => { // enter
@@ -294,36 +294,7 @@ pub const Display = struct {
                 d.input_serial = serial;
                 cb.pointer_button(cb.ctx, button, r.uint() == 1, serial);
             },
-            4 => { // axis
-                _ = r.uint();
-                if (r.uint() == 0) d.scroll += r.fixed(); // vertical
-            },
-            9 => { // axis_value120
-                if (r.uint() == 0) {
-                    d.scroll_lines += @as(f64, @floatFromInt(r.int())) / 120;
-                    d.scroll_has_lines = true;
-                }
-            },
-            8 => { // axis_discrete (seat before v8)
-                if (r.uint() == 0 and d.seat_version < 8) {
-                    d.scroll_lines += @floatFromInt(r.int());
-                    d.scroll_has_lines = true;
-                }
-            },
-            5 => { // frame
-                if (d.scroll_has_lines) {
-                    cb.pointer_scroll(cb.ctx, d.scroll_lines, true);
-                } else if (d.scroll != 0) cb.pointer_scroll(cb.ctx, d.scroll, false);
-                d.scroll = 0;
-                d.scroll_lines = 0;
-                d.scroll_has_lines = false;
-            },
             else => {},
-        }
-        // Seats before v5 send no frames: each event is its own.
-        if (d.seat_version < 5 and e.opcode == 4 and d.scroll != 0) {
-            cb.pointer_scroll(cb.ctx, d.scroll, false);
-            d.scroll = 0;
         }
     }
 

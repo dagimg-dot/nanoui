@@ -476,16 +476,8 @@ pub const Surface = struct {
         return true;
     }
 
-    /// `dy` in wheel lines (positive is down) or, from a touchpad, points.
-    pub fn scroll(self: *Surface, dy: f64, lines: bool) void {
-        const delta: f32 = @floatCast(if (lines) -dy * 48 else -dy);
-        if (self.ctx.applyScroll(delta)) {
-            self.ctx.updateHot();
-            self.requestFrame();
-        } else if (self.ctx.wants_wheel) {
-            self.ctx.input.scroll = .{ .y = delta };
-            self.requestFrame();
-        }
+    pub fn scroll(self: *Surface, s: @import("scroll.zig").Scroll) void {
+        if (s.apply(&self.ctx)) self.requestFrame();
     }
 
     fn setMods(self: *Surface, mods: xkb.Mods) void {
