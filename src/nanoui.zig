@@ -308,7 +308,7 @@ test {
     }
     // The Wayland client's platform-free parts, built with or without -Dwayland.
     if (builtin.os.tag == .linux and !is_android) {
-        inline for (.{ @import("wayland/wire.zig"), @import("wayland/damage.zig"), @import("wayland/chrome.zig"), @import("wayland/portal.zig"), @import("wayland/xkb.zig"), @import("wayland/loop.zig"), @import("wayland/scroll.zig") }) |m| _ = m;
+        inline for (.{ @import("wayland/wire.zig"), @import("wayland/damage.zig"), @import("wayland/chrome.zig"), @import("wayland/portal.zig"), @import("wayland/xkb.zig"), @import("wayland/loop.zig"), @import("wayland/scroll.zig"), @import("wayland/drops.zig") }) |m| _ = m;
     }
     if (builtin.os.tag == .ios) {
         inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/surface_display.zig"), @import("ios/keys.zig"), @import("ios/touch.zig"), @import("ios/access.zig") }) |m| std.testing.refAllDecls(m);

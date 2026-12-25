@@ -97,6 +97,8 @@ pub const App = struct {
             .keyboard_focus = keyboardFocus,
             .key = keyEvent,
             .composed = composed,
+            .drag = dragged,
+            .drop = dropped,
         };
         _ = loop.watch(&d.source);
         self.display_conn = d;
@@ -134,6 +136,7 @@ pub const App = struct {
     pub fn removeWindow(self: *App, w: *Window) void {
         for (self.windows.items, 0..) |item, i| if (item == w) {
             _ = self.windows.orderedRemove(i);
+            if (self.display_conn) |d| d.drops.forget(d, w.wl_surface);
             if (w.surface) |s| s.destroy();
             w.surface = null;
             // Freed by `destroy`'s caller at the end, never mid-event.
@@ -335,6 +338,24 @@ pub const App = struct {
         if (w.surface) |s| s.composed(commit, preedit, begin, end);
     }
 
+    fn dragged(ctx: *anyopaque, surface: u32, at: ?ui.Point) bool {
+        const w = of(ctx).windowOf(surface) orelse return false;
+        const s = w.surface orelse return false;
+        const entered = s.ctx.input.drag_over == null;
+        s.ctx.input.drag_over = at;
+        // The view may show where to drop only once a drag is there.
+        if (entered and at != null) s.frame() else s.requestFrame();
+        return at != null and !s.in_frame and s.ctx.acceptsDropAt(at.?);
+    }
+
+    fn dropped(ctx: *anyopaque, surface: u32, at: ui.Point, urls: []const []const u8) void {
+        const w = of(ctx).windowOf(surface) orelse return;
+        const s = w.surface orelse return;
+        s.ctx.input.drop = .{ .point = at, .urls = urls };
+        s.frame();
+        s.ctx.input.drop = null;
+    }
+
     fn mods(w: *Window) @import("xkb.zig").Mods {
         const d = w.app.display_conn orelse return .{};
         return if (d.keys) |*k| k.mods() else .{};
@@ -358,12 +379,15 @@ const Tried = struct {
     app: *App,
     window: *Window,
 
+    const id = 9;
+
     fn init(view: ui.View) !Tried {
         const gpa = std.testing.allocator;
         const app = try gpa.create(App);
         app.* = .{ .gpa = gpa, .io = std.testing.io, .options = .{}, .flags = .{ .hidden = true }, .headless = true };
         errdefer app.destroy();
         const w = try app.newWindow(.{ .title = "", .width = 100, .height = 100, .content = .{ .view = view } });
+        w.wl_surface = id;
         w.surface = try .create(w, view, null);
         w.surface.?.resized(.{ .w = 100, .h = 100 }, 1);
         return .{ .app = app, .window = w };
@@ -387,4 +411,31 @@ test "a window closed before the frame it asked for is not drawn again" {
     x.window.close();
     loop.runFor(0.05);
     try std.testing.expectEqual(1, view.frames);
+}
+
+test "files reach the box they are dropped on, which may only show once they are dragged there" {
+    const View = struct {
+        got: usize = 0,
+
+        fn draw(v: *@This(), c: *ui.Context) void {
+            if (c.input.drag_over == null and c.input.drop == null) return;
+            const box = ui.div(c).size(50, 50);
+            defer box.end();
+            c.acceptDrop(box.index);
+            if (c.dropAt(box.index)) |drop| v.got += drop.urls.len;
+        }
+    };
+    var view: View = .{};
+    const x: Tried = try .init(.init(&view, View.draw));
+    defer x.app.destroy();
+    x.window.surface.?.frame();
+    try std.testing.expect(App.dragged(x.app, Tried.id, .{ .x = 20, .y = 20 }));
+    try std.testing.expect(!App.dragged(x.app, Tried.id, .{ .x = 80, .y = 80 }));
+    try std.testing.expect(!App.dragged(x.app, Tried.id + 1, .{ .x = 20, .y = 20 }));
+    try std.testing.expect(!App.dragged(x.app, Tried.id, null));
+    try std.testing.expectEqual(null, x.window.surface.?.ctx.input.drag_over);
+    App.dropped(x.app, Tried.id, .{ .x = 80, .y = 80 }, &.{"file:///v/1.mkv"});
+    try std.testing.expectEqual(0, view.got);
+    App.dropped(x.app, Tried.id, .{ .x = 20, .y = 20 }, &.{ "file:///v/1.mkv", "file:///v/2.mkv" });
+    try std.testing.expectEqual(2, view.got);
 }
