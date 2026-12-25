@@ -44,6 +44,10 @@ pub const Keymap = @import("keymap.zig").Keymap;
 /// The system's editing commands (Option-Delete, Command-Left…), as `TextOp`s.
 pub const Command = @import("input.zig").Command;
 pub const TextOp = @import("input.zig").TextOp;
+/// For an editor of an app's own: the letter as a person sees it around a
+/// byte (a flag is one), and where Backspace starts deleting.
+pub const graphemeRange = @import("text_selection.zig").graphemeRange;
+pub const backspaceStart = @import("text_selection.zig").backspaceStart;
 pub const FocusedText = ctx_mod.FocusedText;
 pub const TextReveal = @import("input.zig").TextReveal;
 pub const text_services = @import("text_services.zig");
