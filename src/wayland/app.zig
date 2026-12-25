@@ -109,6 +109,8 @@ pub const App = struct {
             self.gpa.destroy(w);
         }
         self.windows.deinit(self.gpa);
+        for (self.closed.items) |w| self.gpa.destroy(w);
+        self.closed.deinit(self.gpa);
         if (self.main_menu) |m| m.destroy();
         if (self.display_conn) |d| {
             loop.unwatch(&d.source);
@@ -177,7 +179,7 @@ pub const App = struct {
                 // A thread's news is drawn now; the frame the view asked for
                 // later is this one (the view asks again as it draws).
                 s.wanted = true;
-                s.later_token +%= 1;
+                s.forgetLater();
             };
             w.takeFrame();
         }
@@ -350,3 +352,39 @@ const Env = struct {
         return std.mem.span(v);
     }
 };
+
+/// An app with a window but no display: its frames are built, and shown nowhere.
+const Tried = struct {
+    app: *App,
+    window: *Window,
+
+    fn init(view: ui.View) !Tried {
+        const gpa = std.testing.allocator;
+        const app = try gpa.create(App);
+        app.* = .{ .gpa = gpa, .io = std.testing.io, .options = .{}, .flags = .{ .hidden = true }, .headless = true };
+        errdefer app.destroy();
+        const w = try app.newWindow(.{ .title = "", .width = 100, .height = 100, .content = .{ .view = view } });
+        w.surface = try .create(w, view, null);
+        w.surface.?.resized(.{ .w = 100, .h = 100 }, 1);
+        return .{ .app = app, .window = w };
+    }
+};
+
+test "a window closed before the frame it asked for is not drawn again" {
+    const View = struct {
+        frames: u32 = 0,
+
+        fn draw(v: *@This(), c: *ui.Context) void {
+            v.frames += 1;
+            c.frameIn(0.01);
+        }
+    };
+    try loop.start();
+    var view: View = .{};
+    const x: Tried = try .init(.init(&view, View.draw));
+    defer x.app.destroy();
+    x.window.surface.?.frame();
+    x.window.close();
+    loop.runFor(0.05);
+    try std.testing.expectEqual(1, view.frames);
+}

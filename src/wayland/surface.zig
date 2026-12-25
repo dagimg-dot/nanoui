@@ -68,8 +68,6 @@ pub const Surface = struct {
     wanted: bool = false,
     /// Another thread asked for a frame (the waker).
     woken: std.atomic.Value(bool) = .init(false),
-    /// A frame is wanted later (`frameIn`): the timer's token.
-    later_token: u32 = 0,
     /// The input method shows a composition in the focused field.
     composing: bool = false,
     /// Where the caret was last told to the input method.
@@ -105,6 +103,7 @@ pub const Surface = struct {
     }
 
     pub fn destroy(self: *Surface) void {
+        self.forgetLater();
         self.instances.deinit(self.gpa);
         self.drawn.deinit(self.gpa);
         self.seen.deinit(self.gpa);
@@ -167,7 +166,7 @@ pub const Surface = struct {
                 stats = .{ .since = now };
             }
         }
-        self.later_token +%= 1;
+        self.forgetLater();
         // A hidden window's next frame waits for the compositor to ask for it.
         switch (next_frame.after(c.animating or r.hot_changed, c.frame_in, c.time_driven, true)) {
             .beat => self.wanted = true,
@@ -183,19 +182,19 @@ pub const Surface = struct {
         }
     }
 
+    /// The view asked for a frame in so long (`frameIn`).
     fn frameLater(self: *Surface, seconds: f32) void {
-        const Later = struct {
-            s: *Surface,
-            token: u32,
-            fn fire(p: ?*anyopaque) callconv(.c) void {
-                const l: *@This() = @ptrCast(@alignCast(p));
-                defer std.heap.c_allocator.destroy(l);
-                if (l.s.later_token == l.token) l.s.requestFrame();
-            }
-        };
-        const l = std.heap.c_allocator.create(Later) catch return;
-        l.* = .{ .s = self, .token = self.later_token };
-        if (!loop.later(@intFromFloat(@max(1, seconds * 1000)), l, Later.fire)) std.heap.c_allocator.destroy(l);
+        _ = loop.later(@intFromFloat(@max(1, seconds * 1000)), self, laterCame);
+    }
+
+    /// A frame before then is in its place, or the window is gone.
+    pub fn forgetLater(self: *Surface) void {
+        loop.cancel(self, laterCame);
+    }
+
+    fn laterCame(ctx: ?*anyopaque) callconv(.c) void {
+        const self: *Surface = @ptrCast(@alignCast(ctx));
+        self.requestFrame();
     }
 
     /// Draws what the frame changed into the window's buffer, and shows it.

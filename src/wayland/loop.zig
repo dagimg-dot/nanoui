@@ -76,6 +76,25 @@ pub fn later(ms: u64, ctx: ?*anyopaque, call: Call) bool {
     return true;
 }
 
+/// Forgets what `later` was to call with `ctx`, for a `ctx` about to go. Main
+/// thread only.
+pub fn cancel(ctx: ?*anyopaque, call: Call) void {
+    {
+        _ = std.c.pthread_mutex_lock(&mutex);
+        defer _ = std.c.pthread_mutex_unlock(&mutex);
+        drop(Queued, &queued, ctx, call);
+    }
+    drop(Timer, &timers, ctx, call);
+}
+
+fn drop(comptime T: type, list: *std.ArrayList(T), ctx: ?*anyopaque, call: Call) void {
+    var i = list.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (list.items[i].ctx == ctx and list.items[i].call == call) _ = list.orderedRemove(i);
+    }
+}
+
 /// Wakes the loop from any thread.
 pub fn wake() void {
     if (wake_fd < 0) return;
@@ -151,13 +170,11 @@ fn takeQueued() void {
     _ = std.c.pthread_mutex_unlock(&mutex);
     defer gpa.free(items);
     const t = now();
-    for (items) |q| {
-        if (q.delay_ms == 0) {
-            q.call(q.ctx);
-            continue;
-        }
+    // The timers first: a call may cancel one that came with it.
+    for (items) |q| if (q.delay_ms > 0) {
         timers.append(gpa, .{ .due = t + @as(i128, q.delay_ms) * std.time.ns_per_ms, .ctx = q.ctx, .call = q.call }) catch continue;
-    }
+    };
+    for (items) |q| if (q.delay_ms == 0) q.call(q.ctx);
     arm();
 }
 
@@ -204,6 +221,34 @@ test "a call queued from another thread runs on the loop's thread, and a timer a
     try std.testing.expectEqual(@as(u32, 1), T.hits);
     runOnce(null, -1);
     try std.testing.expectEqual(@as(u32, 2), T.hits);
+}
+
+test "a canceled timer never fires, whether the loop has seen it or not" {
+    try start();
+    const T = struct {
+        var hits: [3]u32 = @splat(0);
+        fn hit(ctx: ?*anyopaque) callconv(.c) void {
+            const n: *u32 = @ptrCast(@alignCast(ctx));
+            n.* += 1;
+        }
+        fn cancelSecond(_: ?*anyopaque) callconv(.c) void {
+            cancel(&hits[1], hit);
+        }
+    };
+    // Not seen yet; then seen in the same round as the call that cancels it.
+    _ = later(1, &T.hits[0], T.hit);
+    cancel(&T.hits[0], T.hit);
+    _ = onMain(null, T.cancelSecond);
+    _ = later(1, &T.hits[1], T.hit);
+    _ = later(1, &T.hits[2], T.hit);
+    runFor(0.05);
+    try std.testing.expectEqual([3]u32{ 0, 0, 1 }, T.hits);
+    // Seen in a round before.
+    _ = later(20, &T.hits[2], T.hit);
+    runOnce(null, -1);
+    cancel(&T.hits[2], T.hit);
+    runFor(0.05);
+    try std.testing.expectEqual([3]u32{ 0, 0, 1 }, T.hits);
 }
 
 /// Runs the loop for `seconds` (headless frames between snapshots use it).
