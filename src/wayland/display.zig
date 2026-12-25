@@ -10,7 +10,9 @@ const std = @import("std");
 const linux = std.os.linux;
 const wire = @import("wire.zig");
 const loop = @import("loop.zig");
+const drops = @import("drops.zig");
 const scroll = @import("scroll.zig");
+const types = @import("../ui/types.zig");
 const xkb = @import("xkb.zig");
 
 pub const Handler = struct {
@@ -31,6 +33,11 @@ pub const Seat = struct {
     /// An input method's answer (text-input-v3 `done`): text to insert, and
     /// the composition now shown (null: none), with its cursor in bytes.
     composed: *const fn (ctx: *anyopaque, commit: ?[]const u8, preedit: ?[]const u8, begin: i32, end: i32) void,
+    /// Files dragged from another app are at `at` over the surface, or gone;
+    /// whether they can be dropped there.
+    drag: *const fn (ctx: *anyopaque, surface: u32, at: ?types.Point) bool,
+    /// Links to what was dropped, for as long as the call takes.
+    drop: *const fn (ctx: *anyopaque, surface: u32, at: types.Point, urls: []const []const u8) void,
 };
 
 pub const Display = struct {
@@ -78,6 +85,7 @@ pub const Display = struct {
     repeat_token: u32 = 0,
 
     clipboard: Clipboard = .{},
+    drops: drops.Drops = .{},
 
     pub fn connect(gpa: std.mem.Allocator, env: anytype) !*Display {
         const d = try gpa.create(Display);
@@ -99,6 +107,7 @@ pub const Display = struct {
         d.ime.commit.deinit(d.gpa);
         d.ime.preedit.deinit(d.gpa);
         d.clipboard.deinit(d.gpa);
+        d.drops.deinit();
         d.handlers.deinit(d.gpa);
         d.conn.close();
         d.gpa.destroy(d);
@@ -237,7 +246,10 @@ pub const Display = struct {
         if (e.object == d.seat and d.seat != 0) return d.seatCaps(e);
         if (e.object == d.pointer and d.pointer != 0) return d.pointerEvent(e);
         if (e.object == d.keyboard and d.keyboard != 0) return d.keyboardEvent(e);
-        if (e.object == d.data_device and d.data_device != 0) return d.clipboard.deviceEvent(d, e);
+        if (e.object == d.data_device and d.data_device != 0) {
+            d.clipboard.deviceEvent(d, e);
+            return d.drops.event(d, e);
+        }
         if (e.object == d.text_input and d.text_input != 0) return d.textInputEvent(e);
     }
 
@@ -474,6 +486,7 @@ pub const Clipboard = struct {
     offer_text: ?[]const u8 = null,
     pending_offer: u32 = 0,
     pending_text: ?[]const u8 = null,
+    pending_files: bool = false,
 
     const mimes = [_][]const u8{ "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING" };
 
@@ -523,6 +536,7 @@ pub const Clipboard = struct {
             0 => { // data_offer(new_id): its mime types follow
                 c.pending_offer = r.uint();
                 c.pending_text = null;
+                c.pending_files = false;
                 d.on(c.pending_offer, .{ .ctx = d, .event = offerEvent });
             },
             5 => { // selection(offer or null)
@@ -541,6 +555,7 @@ pub const Clipboard = struct {
         if (e.opcode != 0 or e.object != c.pending_offer) return;
         var r = e.reader();
         const mime = r.string() orelse return;
+        if (std.mem.eql(u8, mime, drops.mime)) c.pending_files = true;
         for (mimes) |m| if (std.mem.eql(u8, mime, m)) {
             if (c.pending_text == null) c.pending_text = m;
         };
