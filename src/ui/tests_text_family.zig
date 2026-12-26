@@ -66,6 +66,33 @@ test "CJK glyphs keep their weight when the same text is shaped repeatedly" {
     try testing.expectEqual(@as(usize, 2), db.found.count());
 }
 
+test "a letter that isn't CJK never loads a CJK font that a smaller one can spare" {
+    const fontdb = @import("tt/fontdb.zig");
+    const gpa = testing.allocator;
+
+    var db = fontdb.Db.init(gpa, testing.io);
+    defer db.deinit();
+    db.scanned = true;
+    db.bundled = registry.registered().len;
+
+    // The CJK one has the bullet too, as they all do.
+    const both = [_][2]u16{ .{ 0x2022, 0x2022 }, .{ 0x4f60, 0x4f60 } };
+    const cjk = try testfont.build(gpa, .{ .family = "Noto Sans CJK SC", .ranges = &both });
+    defer gpa.free(cjk);
+    const small = try testfont.build(gpa, .{ .family = "DejaVu Sans", .ranges = &both });
+    defer gpa.free(small);
+    const own = try testfont.build(gpa, .{ .family = "Made Here", .ranges = &.{.{ 0x1200, 0x137f }} });
+    defer gpa.free(own);
+    for ([_][]const u8{ cjk, small, own }) |bytes| db.addMemory(bytes);
+
+    try testing.expectEqual(@as(?u32, 1), db.fallback(0x2022, 400));
+    try testing.expect(db.load(2) != null);
+    try testing.expectEqual(@as(?u32, 2), db.fallback(0x1208, 400));
+    try testing.expect(!db.loaded.contains(0));
+
+    try testing.expectEqual(@as(?u32, 0), db.fallback(0x4f60, 400));
+}
+
 test "a text is in the first family of its list that exists" {
     var s: Blank = .{};
     var t = try tester(&s);

@@ -51,8 +51,8 @@ const monos = (if (android) [_][]const u8{ "Droid Sans Mono", "Cutive Mono" } el
 /// Android ships Noto Sans CJK only with CFF2 outlines, which are not read,
 /// so its Noto Serif CJK is the last resort there.
 const cjk = [_][]const u8{ "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "SimSun", "MS Gothic", "Noto Serif CJK SC", "Noto Serif CJK JP" };
-/// Where characters a font lacks are looked for first.
-const fallbacks = cjk ++ [_][]const u8{ "Noto Sans", "DejaVu Sans", "Segoe UI Symbol", "Noto Sans Symbols", "Noto Sans Symbols2", "Arial Unicode MS", "Symbola" };
+/// Where the other characters a font lacks are looked for first.
+const symbols = [_][]const u8{ "Noto Sans", "DejaVu Sans", "Segoe UI Symbol", "Noto Sans Symbols", "Noto Sans Symbols2", "Arial Unicode MS", "Symbola" };
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 
@@ -565,13 +565,25 @@ pub const Db = struct {
         return f.glyphIndex(cp) != 0;
     }
 
-    fn findFallback(db: *Db, cp: u21, weight: u16) ?u32 {
-        for (fallbacks) |n| if (db.family(n, weight, false)) |face| {
+    fn inFamilies(db: *Db, names: []const []const u8, cp: u21, weight: u16) ?u32 {
+        for (names) |n| if (db.family(n, weight, false)) |face| {
             if (db.load(face)) |f| if (db.draws(face, f, cp)) return face;
         };
+        return null;
+    }
+
+    /// A CJK font is some 20 MB and stays loaded, so only CJK asks those
+    /// first: the script's own fonts for it, and for the rest any other font.
+    fn findFallback(db: *Db, cp: u21, weight: u16) ?u32 {
+        const is_cjk = cp >= 0x2e80;
+        if (db.inFamilies(if (is_cjk) &cjk else &symbols, cp, weight)) |face| return face;
+        if (is_cjk) if (db.inFamilies(&symbols, cp, weight)) |face| return face;
+
         // Any face at all: the loaded first, then the rest.
         var it = db.loaded.iterator();
         while (it.next()) |e| if (!db.faces.items[e.key_ptr.*].private and db.draws(e.key_ptr.*, &e.value_ptr.*.font, cp)) return e.key_ptr.*;
+        if (!is_cjk) if (db.inFamilies(&cjk, cp, weight)) |face| return face;
+
         // Read, checked and let go unless it has it; a few dozen at most.
         var tries: usize = 0;
         for (0..db.faces.items.len) |i| {
