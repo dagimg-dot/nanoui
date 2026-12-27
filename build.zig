@@ -46,6 +46,9 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     nanoui.addOptions("build_options", options);
+    if (wayland and os == .linux) {
+        if (b.lazyDependency("gnome", .{ .target = target, .optimize = optimize })) |d| nanoui.addImport("gnome", d.module("gnome"));
+    }
     helpers.addWebCheck(b, version);
     helpers.addWebParity(b, version);
     helpers.addWebDemo(b, version);

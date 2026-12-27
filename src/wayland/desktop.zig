@@ -1,7 +1,7 @@
 //! The desktop around the app on Wayland without GTK: the clipboard (the
 //! seat's data device), opening URLs and files with `xdg-open`, the XDG
 //! directories, and whether the desktop wants dark colors (the portal's
-//! color-scheme, read over D-Bus by `portal.zig`).
+//! color-scheme, by `portal.zig`).
 const std = @import("std");
 const app_mod = @import("app.zig");
 const linux_desktop = @import("../linux/desktop.zig");
@@ -42,9 +42,9 @@ pub const path = linux_desktop.path;
 /// color-scheme, read once and then followed.
 pub fn isDark() bool {
     if (std.c.getenv("GTK_THEME")) |t| return std.mem.endsWith(u8, std.mem.span(t), ":dark");
-    return @import("portal.zig").colorScheme() == .dark;
+    return @import("portal.zig").settings().color_scheme == .dark;
 }
 
 pub fn accentColor() [3]f32 {
-    return .{ 0.21, 0.52, 0.89 };
+    return @import("portal.zig").settings().accent orelse .{ 0.21, 0.52, 0.89 };
 }

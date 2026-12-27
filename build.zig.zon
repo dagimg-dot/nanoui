@@ -4,6 +4,8 @@
     .fingerprint = 0xd93ac916310aedc1,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
+        // What the Wayland client's title bar and settings are on GNOME.
+        .gnome = .{ .lazy = true, .path = "../../../ZIG/gnome" },
         // HTTP where the system has no client nanoui uses (Linux, Windows):
         // fetched only for those targets.
         .http_zig = .{

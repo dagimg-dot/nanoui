@@ -20,6 +20,7 @@ const xkb = @import("xkb.zig");
 const loop = @import("loop.zig");
 const damage = @import("damage.zig");
 const chrome_mod = @import("chrome.zig");
+const portal = @import("portal.zig");
 
 /// `NANOUI_WAYLAND_DEBUG=1`: frames a second and why, every five seconds.
 var debug_checked = false;
@@ -140,6 +141,7 @@ pub const Surface = struct {
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;
         self.last_frame_time = now;
         self.in_frame = true;
+        c.reduced_motion = portal.settings().reduced_motion;
         const view = self.drawnView();
         var r = frame_mod.run(c, view, &self.text, &self.instances, self.size, self.scale, self.theme(), dt, now - self.start_time);
         if (!themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
