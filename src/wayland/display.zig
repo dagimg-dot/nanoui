@@ -257,6 +257,21 @@ pub const Display = struct {
         if (e.opcode != 0) return;
         var r = e.reader();
         const caps = r.uint();
+        // The last mouse or keyboard was unplugged: what stood for it hears
+        // nothing more, and one plugged in later is asked for anew.
+        if (caps & 1 == 0 and d.pointer != 0) {
+            if (d.seat_cb) |cb| cb.pointer_focus(cb.ctx, null, 0, 0, 0);
+            if (d.cursor_device != 0) d.request(d.cursor_device, 0, &.{});
+            if (d.seat_version >= 3) d.request(d.pointer, 1, &.{});
+            d.cursor_device = 0;
+            d.pointer = 0;
+        }
+        if (caps & 2 == 0 and d.keyboard != 0) {
+            d.repeat_key = 0;
+            if (d.seat_cb) |cb| cb.keyboard_focus(cb.ctx, null);
+            if (d.seat_version >= 3) d.request(d.keyboard, 0, &.{});
+            d.keyboard = 0;
+        }
         if (caps & 1 != 0 and d.pointer == 0) {
             d.pointer = d.conn.newId() catch 0;
             d.request(d.seat, 0, &.{.{ .new_id = d.pointer }});
