@@ -5,7 +5,11 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         // What the Wayland client's title bar and settings are on GNOME.
-        .gnome = .{ .lazy = true, .path = "../../../ZIG/gnome" },
+        .gnome = .{
+            .lazy = true,
+            .url = "git+https://github.com/dagimg-dot/gnome#5018534166297c83ac5f1800ff88338b9024fec8",
+            .hash = "gnome-0.1.0-VwbzrOf9AABt-KDkCp4BiDTDIEKVNKHD63LOJS7R8SzN",
+        },
         // HTTP where the system has no client nanoui uses (Linux, Windows):
         // fetched only for those targets.
         .http_zig = .{
