@@ -19,6 +19,7 @@ const Window = @import("window.zig").Window;
 const xkb = @import("xkb.zig");
 const loop = @import("loop.zig");
 const damage = @import("damage.zig");
+const gnome = @import("gnome");
 const chrome_mod = @import("chrome.zig");
 const portal = @import("portal.zig");
 
@@ -60,10 +61,10 @@ pub const Surface = struct {
     /// The title bar drawn around the view, when the window decorates itself.
     chrome: chrome_mod.Chrome = undefined,
     csd: bool = false,
-    /// The resize edges under the pointer, and the title bar's button a
-    /// press began on.
-    edges: u32 = 0,
-    chrome_pressed: ?chrome_mod.Button = null,
+    /// The window was drawn with round corners.
+    round: bool = false,
+    /// The resize edges under the pointer.
+    edges: chrome_mod.Edges = .{},
     in_frame: bool = false,
     /// A frame is wanted: it runs when the compositor is ready for one.
     wanted: bool = false,
@@ -149,6 +150,7 @@ pub const Surface = struct {
             r = frame_mod.run(c, view, &self.text, &self.instances, self.size, self.scale, self.theme(), dt, now - self.start_time);
         }
         self.in_frame = false;
+        if (self.round) self.instances.append(self.gpa, self.chrome.outline()) catch {};
         const built = clock.now();
         self.present();
         if (debug) {
@@ -205,7 +207,7 @@ pub const Surface = struct {
         const h: usize = @intFromFloat(@max(1, @round(self.size.h * self.scale)));
         const t_buf = clock.now();
         const copies_before = self.window.copies;
-        const buf = self.window.buffer(w, h, self.ctx.theme.background.a >= 1) orelse return;
+        const buf = self.window.buffer(w, h, self.ctx.theme.background.a >= 1 and !self.round) orelse return;
         if (debug) {
             stats.buffer_ms += (clock.now() - t_buf) * 1000;
             stats.copies += self.window.copies - copies_before;
@@ -239,13 +241,17 @@ pub const Surface = struct {
         const out: gpu.Pixels = .{ .bytes = buf.bytes, .width = w, .height = h };
         if (rects.len == 1) {
             raster.drawRegion(out, self.instances.items, self.text.atlas.mask(), pictures, self.scale, clear, rects.items[0]);
+            if (self.round) chrome_mod.round(out, self.scale, rects.items[0]);
         } else {
             // Small rectangles, each from only the instances over it, on this
             // thread: starting threads for them costs more than they save.
             const threads = raster.threads;
             raster.threads = 1;
             defer raster.threads = threads;
-            for (rects.slice()) |d| raster.drawRegion(out, self.over(out, d), self.text.atlas.mask(), pictures, self.scale, clear, d);
+            for (rects.slice()) |d| {
+                raster.drawRegion(out, self.over(out, d), self.text.atlas.mask(), pictures, self.scale, clear, d);
+                if (self.round) chrome_mod.round(out, self.scale, d);
+            }
         }
         if (debug) {
             stats.damaged += @as(f64, @floatFromInt(rects.total())) / @as(f64, @floatFromInt(w * h));
@@ -327,7 +333,7 @@ pub const Surface = struct {
     pub fn updateCursor(self: *Surface) void {
         const want: ctx_mod.Cursor = self.ctx.cursor orelse if (self.ctx.cursor_text) .text else if (self.ctx.cursor_hand) .hand else .arrow;
         self.cursor = want;
-        const shape = if (self.edges != 0) chrome_mod.edgeShape(self.edges) else Window.shapeOf(want);
+        const shape = if (self.edges.any()) chrome_mod.edgeShape(self.edges) else Window.shapeOf(want);
         if (shape == self.shape) return;
         self.shape = shape;
         self.window.setShape(shape);
@@ -335,7 +341,15 @@ pub const Surface = struct {
 
     fn drawnView(self: *Surface) ui.View {
         const w = self.window;
+        if (self.round != w.floating()) {
+            self.round = !self.round;
+            self.stale = true;
+        }
         if (!self.csd or w.full_screen) return self.view;
+        var layout: gnome.Layout = portal.settings().buttons orelse .usual;
+        if (!w.can_minimize) layout = layout.without(.minimize);
+        if (!w.can_maximize or !w.resizable) layout = layout.without(.maximize);
+        self.chrome.layout = layout;
         self.chrome.title = std.mem.sliceTo(&w.title, 0);
         self.chrome.size = self.size;
         self.chrome.maximized = w.maximized;
@@ -374,9 +388,12 @@ pub const Surface = struct {
         self.ctx.input.mouse = .{ .x = @floatCast(x), .y = @floatCast(y) };
         if (self.chromeShown()) {
             const p = self.ctx.input.mouse;
-            const edges = if (self.ctx.input.down) 0 else self.chrome.edgesAt(p);
-            const hover = if (edges == 0) self.chrome.buttonAt(p) else null;
-            if (edges != self.edges) {
+            const w = self.window;
+            self.chrome.outside = w.shadow.shown != null;
+            self.chrome.edges = if (w.maximized or !w.resizable) .{} else w.edges;
+            const edges: chrome_mod.Edges = if (self.ctx.input.down) .{} else self.chrome.edgesAt(p);
+            const hover = if (!edges.any()) self.chrome.buttonAt(p) else null;
+            if (edges.number() != self.edges.number()) {
                 self.edges = edges;
                 self.updateCursor();
             }
@@ -397,8 +414,8 @@ pub const Surface = struct {
 
     pub fn pointerLeft(self: *Surface) void {
         self.ctx.input.mouse = .{ .x = -1e6, .y = -1e6 };
-        self.edges = 0;
-        self.chrome_pressed = null;
+        self.edges = .{};
+        self.chrome.pressed = null;
         if (self.chrome.hover != null) {
             self.chrome.hover = null;
             self.requestFrame();
@@ -413,7 +430,7 @@ pub const Surface = struct {
         const btn_left = 0x110;
         const btn_right = 0x111;
         self.setMods(mods);
-        if (self.chromeShown() and self.chromeButton(which == btn_left, pressed)) return;
+        if (self.chromeShown() and self.chromeButton(which, pressed)) return;
         if (which == btn_right) {
             if (!pressed) return;
             self.ctx.updateHot();
@@ -442,17 +459,22 @@ pub const Surface = struct {
 
     /// A press or release the title bar or the window's edges take:
     /// true when the view is not to see it.
-    fn chromeButton(self: *Surface, left: bool, pressed: bool) bool {
+    fn chromeButton(self: *Surface, which: u32, pressed: bool) bool {
         const p = self.ctx.input.mouse;
         const w = self.window;
-        if (!left) {
+        if (which != 0x110) {
             if (!pressed or !self.chrome.inHeader(p) or self.chrome.buttonAt(p) != null) return false;
-            w.windowMenu(p.x, p.y);
+            switch (which) {
+                0x111 => self.titleClick(.right_click),
+                0x112 => self.titleClick(.middle_click),
+                else => return false,
+            }
             return true;
         }
         if (!pressed) {
-            const b = self.chrome_pressed orelse return false;
-            self.chrome_pressed = null;
+            const b = self.chrome.pressed orelse return false;
+            self.chrome.pressed = null;
+            self.requestFrame();
             if (self.chrome.buttonAt(p) == b) switch (b) {
                 .minimize => w.minimize(),
                 .maximize => w.zoom(),
@@ -460,21 +482,41 @@ pub const Surface = struct {
             };
             return true;
         }
-        if (self.edges != 0) {
-            w.startResize(self.edges);
+        if (self.edges.any()) {
+            w.startResize(self.edges.number());
             return true;
         }
         if (!self.chrome.inHeader(p)) return false;
         if (self.chrome.buttonAt(p)) |b| {
-            self.chrome_pressed = b;
+            self.chrome.pressed = b;
+            self.requestFrame();
             return true;
         }
         const now = clock.now();
         const twice = now - self.last_press < 0.4 and @abs(p.x - self.last_press_at.x) < 5 and @abs(p.y - self.last_press_at.y) < 5;
         self.last_press = if (twice) 0 else now;
         self.last_press_at = p;
-        if (twice) w.zoom() else w.startMove();
+        if (twice) self.titleClick(.double_click) else w.startMove();
         return true;
+    }
+
+    /// What the person set GNOME to do for a click on a title bar: Mutter
+    /// does it, or as much of it as another compositor can be asked for.
+    fn titleClick(self: *Surface, gesture: gnome.gtk_shell.Gesture) void {
+        const w = self.window;
+        if (w.titleGesture(gesture)) return;
+        const s = portal.settings();
+        const action = switch (gesture) {
+            .double_click => s.double_click,
+            .right_click => s.right_click,
+            .middle_click => s.middle_click,
+        };
+        switch (action.simplest()) {
+            .none => {},
+            .maximize => if (w.resizable) w.zoom(),
+            .minimize => w.minimize(),
+            .menu => w.windowMenu(self.ctx.input.mouse.x, self.ctx.input.mouse.y),
+        }
     }
 
     pub fn scroll(self: *Surface, s: @import("scroll.zig").Scroll) void {

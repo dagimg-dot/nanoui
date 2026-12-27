@@ -394,6 +394,7 @@ changed.
 |---|---|
 | protocols | xdg-shell, xdg-decoration (server side; the window draws its own title bar where the compositor won't, as on GNOME), fractional-scale and viewporter, cursor-shape, wl_data_device (copy and paste, files dropped on the window), text-input-v3 (input methods) |
 | desktop | dark or light from the settings portal, followed while running; `GTK_THEME` ending `:dark` wins |
+| title bar | where the compositor draws none: GNOME's shape (round buttons, rounded corners, a shadow) in the view's theme, with the buttons, their side and the clicks set in GNOME Tweaks. Its rules are in the `gnome` package, needed only with `-Dwayland=true` |
 | through GTK still | native message and file dialogs load GTK when one is opened |
 | not yet | pages (webview), layer-shell windows, the tray, X11 (build without `-Dwayland` there) |
 | debugging | `NANOUI_WAYLAND_DEBUG=1`: frames, repaint sizes and loop wakes every 5 s. `NANOUI_WAYLAND_TRACE=1`: every request and event. `NANOUI_WAYLAND_CSD=1`: the window's own title bar, on any compositor |

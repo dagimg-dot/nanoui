@@ -22,7 +22,9 @@ const disp = @import("display.zig");
 const Display = disp.Display;
 const App = @import("app.zig").App;
 const Surface = @import("surface.zig").Surface;
+const gnome = @import("gnome");
 const chrome = @import("chrome.zig");
+const Shadow = @import("shadow.zig").Shadow;
 const damage = @import("damage.zig");
 
 pub const Asset = window_types.Asset;
@@ -84,6 +86,16 @@ pub const Window = struct {
     active: bool = false,
     full_screen: bool = false,
     maximized: bool = false,
+    /// Against an edge of the screen or another window.
+    tiled: bool = false,
+    /// The edges the compositor lets the person move (xdg_wm_base 7 says).
+    edges: chrome.Edges = .all,
+    /// What it can do with a window: it need not have either.
+    can_minimize: bool = true,
+    can_maximize: bool = true,
+    gtk_surface: u32 = 0,
+    /// Its size when it last floated, to go back to.
+    free: ?struct { w: f64, h: f64 } = null,
     /// From fractional-scale (in 120ths) or wl_surface's preferred scale.
     scale120: u32 = 120,
     buffers: [2]Buffer = .{ .{}, .{} },
@@ -98,6 +110,12 @@ pub const Window = struct {
     /// The window draws its own title bar (`chrome.zig`): the compositor
     /// has no xdg-decoration (GNOME) or asked the client to decorate.
     csd: bool = false,
+    resizable: bool = true,
+    shadow: Shadow = .{},
+    /// What the compositor was last told of the window's shape.
+    shape: ?Shape = null,
+
+    const Shape = struct { w: i32, h: i32, round: bool, see_through: bool };
 
     pub fn create(app: *App, options: Options) !*Window {
         const self = try app.gpa.create(Window);
@@ -113,6 +131,7 @@ pub const Window = struct {
             .on_close = options.on_close,
             .should_close = options.should_close,
             .on_resize = options.on_resize,
+            .resizable = options.resizable,
         };
         switch (options.content) {
             .page => return error.PagesNeedGtk,
@@ -146,13 +165,10 @@ pub const Window = struct {
         d.request(self.xdg_surface, 1, &.{.{ .new_id = self.toplevel }});
         d.request(self.toplevel, 2, &.{.{ .string = std.mem.sliceTo(&self.title, 0) }});
         d.request(self.toplevel, 3, &.{.{ .string = self.app.options.name }}); // app id: the .desktop file's name
-        if (options.resizable) {
-            self.setMinSize(options.min_width, options.min_height);
-        } else {
-            const w: i32 = @intFromFloat(options.width);
-            const h: i32 = @intFromFloat(options.height);
-            d.request(self.toplevel, 8, &.{ .{ .int = w }, .{ .int = h } });
-            d.request(self.toplevel, 7, &.{ .{ .int = w }, .{ .int = h } });
+        self.sendLimits();
+        if (d.gtk_shell != 0) {
+            self.gtk_surface = try d.make(null);
+            d.request(d.gtk_shell, gnome.gtk_shell.get_gtk_surface, &.{ .{ .new_id = self.gtk_surface }, .{ .object = self.wl_surface } });
         }
         const forced = std.c.getenv("NANOUI_WAYLAND_CSD") != null;
         if (d.decorations != 0 and options.decorations and !forced) {
@@ -176,8 +192,37 @@ pub const Window = struct {
     fn useChrome(self: *Window, on: bool) void {
         if (self.csd == on) return;
         self.csd = on;
+        // The view gets the size it asked for, under the bar.
+        if (!self.configured) self.height += if (on) chrome.height else -chrome.height;
         if (self.surface) |s| s.useChrome(on);
-        if (self.toplevel != 0 and self.min_height > 0) self.setMinSize(self.min_width, self.min_height);
+        self.sendLimits();
+    }
+
+    /// The window draws round corners and a shadow around itself.
+    pub fn floating(self: *const Window) bool {
+        return self.csd and !self.maximized and !self.full_screen and !self.tiled and self.edges.number() == chrome.Edges.all.number();
+    }
+
+    /// Tells the compositor the window's shape, and gives it its shadow:
+    /// shown with the commit that follows.
+    fn dress(self: *Window, d: *Display, s: *Surface) void {
+        if (!self.csd and self.shape == null) return;
+        const now: Shape = .{
+            .w = @intFromFloat(self.width),
+            .h = @intFromFloat(self.height),
+            .round = self.floating(),
+            .see_through = s.ctx.theme.background.a < 1,
+        };
+        self.shadow.set(d, self.wl_surface, if (now.round) .{ .w = @intCast(@max(1, now.w)), .h = @intCast(@max(1, now.h)), .active = self.active } else null);
+        if (self.shape) |was| if (std.meta.eql(now, was)) return;
+        self.shape = now;
+        // The shadow is not part of the window: it isn't snapped or measured.
+        d.request(self.xdg_surface, 3, &.{ .{ .int = 0 }, .{ .int = 0 }, .{ .int = now.w }, .{ .int = now.h } });
+        const r: i32 = @intFromFloat(gnome.corners.radius);
+        d.setRegion(self.wl_surface, 4, if (now.see_through or !now.round) null else &.{
+            .{ 0, r, now.w, now.h - 2 * r },
+            .{ r, 0, now.w - 2 * r, now.h },
+        });
     }
 
     /// The compositor moves the window while the button is held.
@@ -200,6 +245,16 @@ pub const Window = struct {
         const d = self.app.display_conn orelse return;
         d.request(self.toplevel, 4, &.{ .{ .object = d.seat }, .{ .uint = d.input_serial }, .{ .int = @intFromFloat(x) }, .{ .int = @intFromFloat(y) } });
         d.flush();
+    }
+
+    /// A click on the title bar, for Mutter to do what the person set it to;
+    /// false where the compositor doesn't take them.
+    pub fn titleGesture(self: *Window, gesture: gnome.gtk_shell.Gesture) bool {
+        const d = self.app.display_conn orelse return false;
+        if (self.gtk_surface == 0) return false;
+        d.request(self.gtk_surface, gnome.gtk_shell.titlebar_gesture, &.{ .{ .uint = d.input_serial }, .{ .object = d.seat }, .{ .uint = @backingInt(gesture) } });
+        d.flush();
+        return true;
     }
 
     fn of(ctx: *anyopaque) *Window {
@@ -235,15 +290,33 @@ pub const Window = struct {
                 self.pending_active = false;
                 self.maximized = false;
                 self.full_screen = false;
+                self.tiled = false;
+                self.edges = .all;
                 var i: usize = 0;
                 while (i + 4 <= states.len) : (i += 4) switch (std.mem.readInt(u32, states[i..][0..4], .little)) {
                     1 => self.maximized = true,
                     2 => self.full_screen = true,
                     4 => self.pending_active = true,
+                    5...8 => self.tiled = true,
+                    10 => self.edges.left = false,
+                    11 => self.edges.right = false,
+                    12 => self.edges.top = false,
+                    13 => self.edges.bottom = false,
                     else => {},
                 };
             },
             1 => self.requestClose(), // close
+            3 => { // wm_capabilities
+                const can = r.array();
+                self.can_minimize = false;
+                self.can_maximize = false;
+                var i: usize = 0;
+                while (i + 4 <= can.len) : (i += 4) switch (std.mem.readInt(u32, can[i..][0..4], .little)) {
+                    2 => self.can_maximize = true,
+                    4 => self.can_minimize = true,
+                    else => {},
+                };
+            },
             else => {},
         }
     }
@@ -253,14 +326,26 @@ pub const Window = struct {
         if (e.opcode != 0) return;
         var r = e.reader();
         d.request(self.xdg_surface, 4, &.{.{ .uint = r.uint() }}); // ack_configure
+        const floats = !self.maximized and !self.full_screen and !self.tiled and self.edges.number() == chrome.Edges.all.number();
+        // A compositor that sends no size leaves it to the window, as Mutter
+        // does for one that stops being tiled.
+        if (floats) if (self.free) |f| {
+            self.width = f.w;
+            self.height = f.h;
+        };
+        if (self.free == null) self.free = .{ .w = self.width, .h = self.height };
         if (self.pending_w > 0) self.width = @floatFromInt(self.pending_w);
         if (self.pending_h > 0) self.height = @floatFromInt(self.pending_h);
+        if (floats) self.free = .{ .w = self.width, .h = self.height };
         self.configured = true;
         if (self.pending_active != self.active) {
             self.active = self.pending_active;
             if (self.surface) |s| s.setActive(self.active);
         }
         self.applySize();
+        // The corners change even where the size doesn't, and the compositor
+        // waits for the frame.
+        if (self.surface) |s| if (s.round != self.floating()) s.requestFrame();
         if (self.on_resize) |cb| cb.func(cb.ctx, self);
     }
 
@@ -372,6 +457,7 @@ pub const Window = struct {
         const o = &self.buffers[1 - t.index];
         if (o.id != 0 and !o.fresh) for (regions) |r| o.missing.add(r);
         self.front = t.index;
+        if (self.surface) |s| self.dress(d, s);
         d.request(self.wl_surface, 1, &.{ .{ .object = b.id }, .{ .int = 0 }, .{ .int = 0 } });
         for (regions) |region| d.request(self.wl_surface, 9, &.{
             .{ .int = @intCast(region[0]) },             .{ .int = @intCast(region[1]) },
@@ -477,6 +563,8 @@ pub const Window = struct {
         if (self.on_close) |cb| cb.func(cb.ctx, self);
         if (self.app.display_conn) |d| {
             for (&self.buffers) |*b| self.freeBuffer(d, b);
+            self.shadow.close(d);
+            if (self.gtk_surface != 0) d.request(self.gtk_surface, gnome.gtk_shell.release, &.{});
             if (self.decoration != 0) d.request(self.decoration, 0, &.{});
             if (self.viewport != 0) d.request(self.viewport, 0, &.{});
             if (self.fractional != 0) d.request(self.fractional, 0, &.{});
@@ -542,6 +630,7 @@ pub const Window = struct {
     pub fn setSize(self: *Window, width: f64, height: f64) void {
         self.width = width;
         self.height = height;
+        self.free = .{ .w = width, .h = height };
         self.applySize();
     }
 
@@ -551,9 +640,19 @@ pub const Window = struct {
     pub fn setMinSize(self: *Window, width: f64, height: f64) void {
         self.min_width = width;
         self.min_height = height;
+        self.sendLimits();
+    }
+
+    /// The least size, and the most of a window that keeps its own, with
+    /// the title bar where the window draws it.
+    fn sendLimits(self: *Window) void {
         const d = self.app.display_conn orelse return;
-        const extra: f64 = if (self.csd and height > 0) chrome.height else 0;
-        d.request(self.toplevel, 8, &.{ .{ .int = @intFromFloat(width) }, .{ .int = @intFromFloat(height + extra) } });
+        if (self.toplevel == 0) return;
+        const bar: f64 = if (self.csd) chrome.height else 0;
+        const w: i32 = @intFromFloat(if (self.resizable) self.min_width else self.width);
+        const h: i32 = @intFromFloat(if (!self.resizable) self.height else if (self.min_height > 0) self.min_height + bar else 0);
+        d.request(self.toplevel, 8, &.{ .{ .int = w }, .{ .int = h } });
+        if (!self.resizable) d.request(self.toplevel, 7, &.{ .{ .int = w }, .{ .int = h } });
         d.flush();
     }
 

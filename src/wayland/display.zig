@@ -8,6 +8,7 @@
 //! window's own title bar.
 const std = @import("std");
 const linux = std.os.linux;
+const gtk_shell = @import("gnome").gtk_shell;
 const wire = @import("wire.zig");
 const loop = @import("loop.zig");
 const drops = @import("drops.zig");
@@ -56,6 +57,9 @@ pub const Display = struct {
     decorations: u32 = 0,
     fractional: u32 = 0,
     viewporter: u32 = 0,
+    subcompositor: u32 = 0,
+    /// Mutter's, where it takes clicks on a title bar (`gnome.gtk_shell`).
+    gtk_shell: u32 = 0,
     cursor_shapes: u32 = 0,
     data_devices: u32 = 0,
     data_devices_version: u32 = 0,
@@ -220,7 +224,7 @@ pub const Display = struct {
         } else if (eql(u8, iface, "wl_shm")) {
             d.shm = d.bind(name, iface, 1);
         } else if (eql(u8, iface, "xdg_wm_base")) {
-            d.wm_base = d.bind(name, iface, @min(version, 5));
+            d.wm_base = d.bind(name, iface, @min(version, 7));
         } else if (eql(u8, iface, "wl_seat") and d.seat == 0) {
             d.seat_version = @min(version, 9);
             d.seat = d.bind(name, iface, d.seat_version);
@@ -228,6 +232,10 @@ pub const Display = struct {
             d.decorations = d.bind(name, iface, 1);
         } else if (eql(u8, iface, "wp_fractional_scale_manager_v1")) {
             d.fractional = d.bind(name, iface, 1);
+        } else if (eql(u8, iface, "wl_subcompositor")) {
+            d.subcompositor = d.bind(name, iface, 1);
+        } else if (eql(u8, iface, gtk_shell.interface) and version >= gtk_shell.titlebar_gesture_since) {
+            d.gtk_shell = d.bind(name, iface, gtk_shell.titlebar_gesture_since);
         } else if (eql(u8, iface, "wp_viewporter")) {
             d.viewporter = d.bind(name, iface, 1);
         } else if (eql(u8, iface, "wp_cursor_shape_manager_v1")) {
@@ -323,6 +331,17 @@ pub const Display = struct {
             },
             else => {},
         }
+    }
+
+    /// The part of `surface` that is opaque (request 4) or takes the pointer
+    /// (5): `rects`, each x, y, width and height; null for its default.
+    pub fn setRegion(d: *Display, surface: u32, request_code: u16, rects: ?[]const [4]i32) void {
+        const all = rects orelse return d.request(surface, request_code, &.{.{ .object = 0 }});
+        const region = d.make(null) catch return;
+        d.request(d.compositor, 1, &.{.{ .new_id = region }});
+        for (all) |r| d.request(region, 1, &.{ .{ .int = r[0] }, .{ .int = r[1] }, .{ .int = r[2] }, .{ .int = r[3] } });
+        d.request(surface, request_code, &.{.{ .object = region }});
+        d.request(region, 0, &.{});
     }
 
     /// Sets the pointer's cursor by name (cursor-shape-v1), where it can.

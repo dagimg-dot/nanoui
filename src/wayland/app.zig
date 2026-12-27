@@ -284,19 +284,32 @@ pub const App = struct {
         return null;
     }
 
+    /// The window whose shadow `surface` is.
+    fn shadowOf(self: *App, surface: u32) ?*Window {
+        for (self.windows.items) |w| if (surface != 0 and w.shadow.surface == surface) return w;
+        return null;
+    }
+
     fn of(ctx: *anyopaque) *App {
         return @ptrCast(@alignCast(ctx));
     }
 
     var pointer_window: ?*Window = null;
+    /// How far the surface the pointer is on starts before its window.
+    var pointer_off: f64 = 0;
     var keyboard_window: ?*Window = null;
 
     fn pointerFocus(ctx: *anyopaque, surface: ?u32, _: u32, x: f64, y: f64) void {
         const self = of(ctx);
         if (surface) |id| {
             pointer_window = self.windowOf(id);
+            pointer_off = 0;
+            if (pointer_window == null) {
+                pointer_window = self.shadowOf(id);
+                pointer_off = @import("shadow.zig").margin;
+            }
             const w = pointer_window orelse return;
-            if (w.surface) |s| s.pointerAt(x, y);
+            if (w.surface) |s| s.pointerAt(x - pointer_off, y - pointer_off);
             // The cursor is the window's to set again on entering.
             if (w.surface) |s| {
                 s.shape = 0;
@@ -310,7 +323,7 @@ pub const App = struct {
 
     fn pointerMotion(_: *anyopaque, x: f64, y: f64) void {
         const w = pointer_window orelse return;
-        if (w.surface) |s| s.pointerAt(x, y);
+        if (w.surface) |s| s.pointerAt(x - pointer_off, y - pointer_off);
     }
 
     fn pointerButton(_: *anyopaque, button: u32, pressed: bool, _: u32) void {
