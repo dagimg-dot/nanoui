@@ -65,7 +65,8 @@ pub const Buffer = struct {
 
 pub const Gpu = struct {
     gpa: std.mem.Allocator,
-    display: *Display,
+    /// The compositor's connection; none for `offscreen`.
+    display: ?*Display,
     fd: linux.fd_t = -1,
     device: *anyopaque = undefined,
     egl_display: *anyopaque = undefined,
@@ -80,20 +81,37 @@ pub const Gpu = struct {
 
     /// The GPU for `app`'s windows (`Window.drawOnGpu`), to close after them.
     pub fn open(app: *App) !*Gpu {
-        try load(Egl, &egl, "libEGL.so.1");
-        try load(Gbm, &gbm, "libgbm.so.1");
         const g = try app.gpa.create(Gpu);
         errdefer app.gpa.destroy(g);
-        g.* = .{ .gpa = app.gpa, .display = try app.display() };
-        try g.bindDmabuf();
+        const d = try app.display();
+        g.* = .{ .gpa = app.gpa, .display = d };
+        try g.bindDmabuf(d);
+        try g.startAny();
+        g.chooseModifiers();
+        return g;
+    }
+
+    /// The GPU without a compositor, for tests: it draws no windows
+    /// (`gpu.snapshot`).
+    pub fn offscreen(gpa: std.mem.Allocator) !*Gpu {
+        const g = try gpa.create(Gpu);
+        errdefer gpa.destroy(g);
+        g.* = .{ .gpa = gpa, .display = null };
+        try g.startAny();
+        return g;
+    }
+
+    /// Takes the first render node that works.
+    fn startAny(g: *Gpu) !void {
+        try load(Egl, &egl, "libEGL.so.1");
+        try load(Gbm, &gbm, "libgbm.so.1");
         var why: anyerror = error.NoRenderNode;
         for (128..136) |n| {
             g.start(n) catch |e| {
                 if (e != error.NoRenderNode) why = e;
                 continue;
             };
-            g.chooseModifiers();
-            return g;
+            return;
         }
         return why;
     }
@@ -158,8 +176,7 @@ pub const Gpu = struct {
 
     // --- what the compositor takes ----------------------------------------
 
-    fn bindDmabuf(g: *Gpu) !void {
-        const d = g.display;
+    fn bindDmabuf(g: *Gpu, d: *Display) !void {
         g.registry = try d.make(.{ .ctx = g, .event = registryEvent });
         d.request(wire.display_id, 1, &.{.{ .new_id = g.registry }});
         // One round for the names, one for the modifiers.
@@ -240,7 +257,7 @@ pub const Gpu = struct {
 
     /// Hands the buffer's planes to the compositor.
     fn import(g: *Gpu, bo: *anyopaque, width: u32, height: u32, released: Handler) !u32 {
-        const d = g.display;
+        const d = g.display orelse return error.NoCompositor;
         const planes = gbm.gbm_bo_get_plane_count(bo);
         if (planes < 1 or planes > 4) return error.NoBuffer;
         const modifier = gbm.gbm_bo_get_modifier(bo);
@@ -279,7 +296,7 @@ pub const Gpu = struct {
         gl.api.glDeleteTextures(1, &b.texture);
         _ = egl.eglDestroyImage(g.egl_display, b.image);
         gbm.gbm_bo_destroy(b.bo);
-        g.display.request(b.id, 0, &.{});
+        if (g.display) |d| d.request(b.id, 0, &.{});
     }
 };
 

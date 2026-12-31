@@ -97,6 +97,7 @@ pub const gpu = if (wayland) struct {
     pub const Context = @import("wayland/gpu.zig").Context;
     pub const Under = @import("wayland/gpu_frames.zig").Under;
     pub const Canvas = @import("wayland/gpu_frames.zig").Canvas;
+    pub const snapshot = @import("wayland/gpu_frames.zig").snapshot;
 } else struct {};
 /// HTTP requests answered on the main thread (http.zig).
 pub const http = @import("http.zig");

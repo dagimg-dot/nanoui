@@ -9,6 +9,10 @@ const gl = @import("../ui/gl.zig");
 const opengl = @import("../ui/opengl.zig");
 const clock = @import("../ui/clock.zig");
 const damage = @import("damage.zig");
+const instance = @import("../ui/gpu.zig");
+const types = @import("../ui/types.zig");
+const TextSystem = @import("../ui/text.zig").TextSystem;
+const Tester = @import("../ui/tester.zig").Tester;
 const wire = @import("wire.zig");
 const loop = @import("loop.zig");
 const gpu_mod = @import("gpu.zig");
@@ -108,23 +112,69 @@ pub fn present(s: *Surface, f: *Frames) void {
         return;
     };
     const b = &f.slots[i].buffer.?;
-    const g = &gl.api;
-    g.glBindFramebuffer(gl.FRAMEBUFFER, b.fbo);
-    g.glViewport(0, 0, @intCast(w), @intCast(h));
-    g.glDisable(gl.SCISSOR_TEST);
-    const clear = s.ctx.theme.background;
-    g.glClearColor(clear.r, clear.g, clear.b, if (clear.a == 0) 0 else 1);
-    g.glClear(gl.COLOR_BUFFER_BIT);
-    if (f.under) |u| u.paint(u.ctx, .{ .fbo = b.fbo, .width = w, .height = h, .scale = s.scale });
-    f.renderer.sync(s.text.atlas.mask(), s.text.atlas.generation, s.text.images.pictures(), s.text.images.generation);
-    f.renderer.drawInto(.{ .texture = b.texture, .fbo = b.fbo, .w = w, .h = h }, s.instances.items, s.size, s.scale, s.ctx.time);
-    g.glFlush();
+    draw(&f.renderer, f.under, .{ .texture = b.texture, .fbo = b.fbo, .w = w, .h = h }, .{
+        .text = &s.text,
+        .instances = s.instances.items,
+        .size = s.size,
+        .scale = s.scale,
+        .time = s.ctx.time,
+        .clear = s.ctx.theme.background,
+    });
+    gl.api.glFlush();
     remember(s);
     f.slots[i].busy = true;
     f.front = i;
     f.last_shown = clock.now();
     window.showBuffer(d, b.id, &.{.{ 0, 0, w, h }});
     dropIdleSoon(window, f);
+}
+
+const Frame = struct {
+    text: *TextSystem,
+    instances: []const instance.Instance,
+    size: types.Size,
+    scale: f32,
+    time: f64,
+    clear: types.Color,
+};
+
+/// What `under` paints, then the view, into `target`.
+fn draw(r: *opengl.Renderer, under: ?Under, target: opengl.Target, f: Frame) void {
+    const g = &gl.api;
+    g.glBindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    g.glViewport(0, 0, @intCast(target.w), @intCast(target.h));
+    g.glDisable(gl.SCISSOR_TEST);
+    g.glClearColor(f.clear.r, f.clear.g, f.clear.b, if (f.clear.a == 0) 0 else 1);
+    g.glClear(gl.COLOR_BUFFER_BIT);
+    if (under) |u| u.paint(u.ctx, .{ .fbo = target.fbo, .width = @intCast(target.w), .height = @intCast(target.h), .scale = f.scale });
+    r.sync(f.text.atlas.mask(), f.text.atlas.generation, f.text.images.pictures(), f.text.images.generation);
+    r.drawInto(target, f.instances, f.size, f.scale, f.time);
+}
+
+/// The last frame of `t` as the GPU draws it in a window over `under`
+/// (BGRA, premultiplied), without a window: for tests, on `Gpu.offscreen`.
+pub fn snapshot(gpu: *Gpu, t: *Tester, under: ?Under, gpa: std.mem.Allocator) !instance.Pixels {
+    try gpu.enter(gpu.context);
+    var r: opengl.Renderer = try .init();
+    defer r.deinit();
+    const w: usize = @intFromFloat(@max(1, @round(t.size.w * t.scale)));
+    const h: usize = @intFromFloat(@max(1, @round(t.size.h * t.scale)));
+    var target: opengl.Target = .{};
+    defer target.deinit();
+    target.reserve(w, h, true, gl.BGRA);
+    draw(&r, under, target, .{
+        .text = t.text,
+        .instances = t.instances.items,
+        .size = t.size,
+        .scale = t.scale,
+        .time = t.ctx.time,
+        .clear = t.ctx.theme.background,
+    });
+    const bytes = try gpa.alloc(u8, w * h * 4);
+    gl.api.glBindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo);
+    gl.api.glPixelStorei(gl.PACK_ALIGNMENT, 1);
+    gl.api.glReadPixels(0, 0, @intCast(w), @intCast(h), gl.BGRA, gl.UNSIGNED_BYTE, bytes.ptr);
+    return .{ .bytes = bytes, .width = w, .height = h };
 }
 
 fn changed(s: *Surface, w: usize, h: usize) bool {
@@ -169,5 +219,5 @@ fn dropIdle(ctx: ?*anyopaque) callconv(.c) void {
         f.gpu.freeBuffer(b);
         s.buffer = null;
     };
-    f.gpu.display.flush();
+    if (f.gpu.display) |d| d.flush();
 }
