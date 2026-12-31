@@ -16,14 +16,14 @@ const source = @embedFile("shader.glsl");
 const stride = @sizeOf(gpu.Instance);
 
 /// A texture and the framebuffer that draws into it.
-const Target = struct {
+pub const Target = struct {
     texture: u32 = 0,
     fbo: u32 = 0,
     w: usize = 0,
     h: usize = 0,
 
     /// At least `w` × `h` (exactly, when `exact`), made or remade.
-    fn reserve(t: *Target, w: usize, h: usize, exact: bool, format: u32) void {
+    pub fn reserve(t: *Target, w: usize, h: usize, exact: bool, format: u32) void {
         const fits = if (exact) w == t.w and h == t.h else w <= t.w and h <= t.h;
         if (t.fbo != 0 and fits) return;
         t.deinit();
@@ -36,7 +36,7 @@ const Target = struct {
         g.glFramebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.texture, 0);
     }
 
-    fn deinit(t: *Target) void {
+    pub fn deinit(t: *Target) void {
         if (t.fbo != 0) gl.api.glDeleteFramebuffers(1, &t.fbo);
         if (t.texture != 0) gl.api.glDeleteTextures(1, &t.texture);
         t.fbo = 0;
@@ -62,6 +62,8 @@ pub const Renderer = struct {
     images: u32 = 0,
     images_generation: u64 = std.math.maxInt(u64),
     frame: Target = .{},
+    /// The frame's first row is its top (`drawInto`).
+    top_down: bool = false,
     groups: std.ArrayList(Target) = .empty,
     group_texture: u32 = 0,
     /// A pane's backdrop ends in `a`; `b` holds the blur between passes.
@@ -176,6 +178,26 @@ pub const Renderer = struct {
         g.glBlitFramebuffer(0, 0, @intCast(w), @intCast(h), 0, 0, @intCast(w), @intCast(h), gl.COLOR_BUFFER_BIT, gl.NEAREST);
     }
 
+    /// Draws `instances` over what `target` holds, its first row the top:
+    /// no frame of the renderer's own is kept, nor copied. `sync` first.
+    pub fn drawInto(r: *Renderer, target: Target, instances: []const gpu.Instance, size: types.Size, scale: f32, time: f64) void {
+        const g = &gl.api;
+        for ([_]u32{ gl.DITHER, gl.SCISSOR_TEST, gl.DEPTH_TEST }) |cap| g.glDisable(cap);
+        if (!r.es) g.glDisable(gl.FRAMEBUFFER_SRGB);
+        const own = r.frame;
+        defer r.frame = own;
+        defer r.top_down = false;
+        r.frame = target;
+        r.top_down = true;
+        g.glBindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+        g.glViewport(0, 0, @intCast(target.w), @intCast(target.h));
+        if (instances.len == 0) return;
+        g.glBindBuffer(gl.ARRAY_BUFFER, r.vbo);
+        g.glBufferData(gl.ARRAY_BUFFER, @intCast(instances.len * stride), instances.ptr, gl.STREAM_DRAW);
+        r.group_texture = 0;
+        r.drawSpan(instances, size, scale, 0, instances.len, 0, time, false);
+    }
+
     fn drawSpan(r: *Renderer, instances: []const gpu.Instance, size: types.Size, scale: f32, begin: usize, last: usize, depth: usize, time: f64, skip_glass: bool) void {
         const g = &gl.api;
         var first = begin;
@@ -259,6 +281,7 @@ pub const Renderer = struct {
         g.glUniform2f(g.glGetUniformLocation(prog, "viewport"), size.w, size.h);
         g.glUniform1f(g.glGetUniformLocation(prog, "scale"), scale);
         g.glUniform1f(g.glGetUniformLocation(prog, "time"), @floatCast(time));
+        g.glUniform1i(g.glGetUniformLocation(prog, "top_down"), @intFromBool(r.top_down));
         g.glBindVertexArray(r.vao);
         g.glBindBuffer(gl.ARRAY_BUFFER, r.vbo);
         // The instances from `first` on: rect, colors, uv, clip, then the
@@ -312,7 +335,7 @@ pub const Renderer = struct {
         g.glUseProgram(r.down);
         g.glUniform4i(g.glGetUniformLocation(r.down, "area"), b.area[0], b.area[1], b.area[2], b.area[3]);
         g.glUniform1i(g.glGetUniformLocation(r.down, "down"), b.down);
-        g.glUniform1i(g.glGetUniformLocation(r.down, "frame_height"), @intCast(r.frame.h));
+        g.glUniform1i(g.glGetUniformLocation(r.down, "frame_height"), if (r.top_down) 0 else @intCast(r.frame.h));
         pass(r.down, r.frame.texture, &r.a, b, w, h);
         if (b.sigma > 0) {
             g.glUseProgram(r.blur);

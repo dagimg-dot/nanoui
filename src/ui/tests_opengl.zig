@@ -77,6 +77,7 @@ fn compare(t: *ui.Tester, limits: Limits, es: bool) !void {
     r.draw(t.instances.items, t.size, t.scale, t.theme.background, 0, t.ctx.time);
     const ours = try r.read(gpa);
     defer ours.deinit(gpa);
+    try sameTopDown(&r, t, ours);
     const cpu = try t.render(gpa);
     defer cpu.deinit(gpa);
     try testing.expectEqual(cpu.width, ours.width);
@@ -97,6 +98,33 @@ fn compare(t: *ui.Tester, limits: Limits, es: bool) !void {
     try testing.expect(worst <= limits.worst);
     // Edges may round differently; few channels more than 8 levels apart.
     try testing.expect(off * limits.off_in < cpu.bytes.len);
+}
+
+/// `drawInto` a target, as a window's buffer is drawn, gives the same frame
+/// with its first row at the top.
+fn sameTopDown(r: *Renderer, t: *ui.Tester, frame: gpu.Pixels) !void {
+    const gpa = testing.allocator;
+    var target: @import("opengl.zig").Target = .{};
+    defer target.deinit();
+    target.reserve(frame.width, frame.height, true, if (r.es) gl.RGBA else gl.BGRA);
+    const clear = t.theme.background;
+    gl.api.glClearColor(clear.r, clear.g, clear.b, if (clear.a == 0) 0 else 1);
+    gl.api.glClear(gl.COLOR_BUFFER_BIT);
+    r.drawInto(target, t.instances.items, t.size, t.scale, t.ctx.time);
+    const got = try gpa.alloc(u8, frame.bytes.len);
+    defer gpa.free(got);
+    gl.api.glBindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo);
+    gl.api.glReadPixels(0, 0, @intCast(frame.width), @intCast(frame.height), if (r.es) gl.RGBA else gl.BGRA, gl.UNSIGNED_BYTE, got.ptr);
+    var off: usize = 0;
+    for (0..frame.bytes.len / 4) |i| {
+        const b: usize = if (r.es) 2 else 0;
+        const p = got[i * 4 ..][0..4];
+        const same = [4]u8{ p[b], p[1], p[2 - b], p[3] };
+        for (same, frame.bytes[i * 4 ..][0..4]) |x, y| off += @intFromBool(@max(x, y) - @min(x, y) > 2);
+    }
+    // A pixel's middle can fall on either side of an edge between rows.
+    if (off * 1000 >= got.len) std.debug.print("OpenGL top down: {d} of {d} channels off\n", .{ off, got.len });
+    try testing.expect(off * 1000 < got.len);
 }
 
 test "the OpenGL renderer draws what the CPU renderer draws" {

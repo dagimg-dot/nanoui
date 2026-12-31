@@ -20,6 +20,8 @@ layout(location = 10) in vec4 a_m;     // a plane transform: x' = m.x x + m.z y 
 layout(location = 11) in vec4 a_mt;
 uniform vec2 viewport;
 uniform float time;
+// The frame is kept top down: row 0 is its first (`Renderer.drawInto`).
+uniform bool top_down;
 out vec2 v_local;
 out vec2 v_world;
 out vec2 v_screen;
@@ -97,6 +99,7 @@ void main() {
         }
     }
     gl_Position = hidden ? vec4(0.0, 0.0, 0.0, 1.0) : vec4((seen / viewport * vec2(2.0, -2.0) + vec2(-1.0, 1.0)) * w, 0.0, w);
+    if (top_down) gl_Position.y = -gl_Position.y;
     v_local = p_unrot - a_rect.xy;
     v_world = p;
     v_screen = landed;
@@ -544,6 +547,7 @@ out vec4 frag;
 uniform sampler2D frame;
 uniform ivec4 area;
 uniform int down;
+// The frame's rows, counted from the last; 0 when they are top down.
 uniform int frame_height;
 
 void main() {
@@ -554,7 +558,7 @@ void main() {
     int y1 = min(y0 + down, area.w);
     vec3 sum = vec3(0.0);
     for (int y = y0; y < y1; y++)
-        for (int x = x0; x < x1; x++) sum += texelFetch(frame, ivec2(x, frame_height - 1 - y), 0).rgb;
+        for (int x = x0; x < x1; x++) sum += texelFetch(frame, ivec2(x, frame_height > 0 ? frame_height - 1 - y : y), 0).rgb;
     frag = vec4(sum / float((x1 - x0) * (y1 - y0)), 1.0);
 }
 #endif

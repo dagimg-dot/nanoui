@@ -64,6 +64,7 @@ pub const Api = struct {
     glCheckFramebufferStatus: *const fn (target: u32) callconv(.c) u32,
     glDeleteFramebuffers: *const fn (n: i32, fbos: *const u32) callconv(.c) void,
     glBlitFramebuffer: *const fn (sx0: i32, sy0: i32, sx1: i32, sy1: i32, dx0: i32, dy0: i32, dx1: i32, dy1: i32, mask: u32, filter: u32) callconv(.c) void,
+    glFlush: *const fn () callconv(.c) void,
     glReadPixels: *const fn (x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, data: *anyopaque) callconv(.c) void,
 };
 
