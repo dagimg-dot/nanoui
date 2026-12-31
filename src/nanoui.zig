@@ -91,6 +91,13 @@ pub const android = if (is_android) @import("android/main.zig") else struct {};
 /// The Objective-C runtime (macOS and iOS).
 pub const objc = if (mac or builtin.os.tag == .ios) @import("objc.zig") else struct {};
 pub const ui = @import("ui/ui.zig");
+/// The GPU for windows on Wayland, and OpenGL under a view (`Window.drawOnGpu`).
+pub const gpu = if (wayland) struct {
+    pub const Gpu = @import("wayland/gpu.zig").Gpu;
+    pub const Context = @import("wayland/gpu.zig").Context;
+    pub const Under = @import("wayland/gpu_frames.zig").Under;
+    pub const Canvas = @import("wayland/gpu_frames.zig").Canvas;
+} else struct {};
 /// HTTP requests answered on the main thread (http.zig).
 pub const http = @import("http.zig");
 /// Haptic taps: the Mac's Force Touch trackpad, iOS, Android; nothing

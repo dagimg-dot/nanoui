@@ -22,6 +22,7 @@ const damage = @import("damage.zig");
 const gnome = @import("gnome");
 const chrome_mod = @import("chrome.zig");
 const portal = @import("portal.zig");
+const gpu_frames = @import("gpu_frames.zig");
 
 /// `NANOUI_WAYLAND_DEBUG=1`: frames a second and why, every five seconds.
 var debug_checked = false;
@@ -152,7 +153,7 @@ pub const Surface = struct {
         self.in_frame = false;
         if (self.round) self.instances.append(self.gpa, self.chrome.outline()) catch {};
         const built = clock.now();
-        self.present();
+        if (self.window.frames) |*f| gpu_frames.present(self, f) else self.present();
         if (debug) {
             stats.build_ms += (built - now) * 1000;
             stats.raster_ms += (clock.now() - built) * 1000;
@@ -202,7 +203,7 @@ pub const Surface = struct {
     }
 
     /// Draws what the frame changed into the window's buffer, and shows it.
-    fn present(self: *Surface) void {
+    pub fn present(self: *Surface) void {
         const w: usize = @intFromFloat(@max(1, @round(self.size.w * self.scale)));
         const h: usize = @intFromFloat(@max(1, @round(self.size.h * self.scale)));
         const t_buf = clock.now();

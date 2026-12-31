@@ -26,6 +26,7 @@ const gnome = @import("gnome");
 const chrome = @import("chrome.zig");
 const Shadow = @import("shadow.zig").Shadow;
 const damage = @import("damage.zig");
+const gpu_frames = @import("gpu_frames.zig");
 
 pub const Asset = window_types.Asset;
 pub const PageOptions = window_types.PageOptions;
@@ -112,8 +113,12 @@ pub const Window = struct {
     csd: bool = false,
     resizable: bool = true,
     shadow: Shadow = .{},
+    /// The GPU draws it, not the CPU.
+    frames: ?gpu_frames.Frames = null,
     /// What the compositor was last told of the window's shape.
     shape: ?Shape = null,
+
+    pub const drawOnGpu = gpu_frames.drawOnGpu;
 
     const Shape = struct { w: i32, h: i32, round: bool, see_through: bool };
 
@@ -200,7 +205,7 @@ pub const Window = struct {
 
     /// The window draws round corners and a shadow around itself.
     pub fn floating(self: *const Window) bool {
-        return self.csd and !self.maximized and !self.full_screen and !self.tiled and self.edges.number() == chrome.Edges.all.number();
+        return self.csd and self.frames == null and !self.maximized and !self.full_screen and !self.tiled and self.edges.number() == chrome.Edges.all.number();
     }
 
     /// Tells the compositor the window's shape, and gives it its shadow:
@@ -457,8 +462,13 @@ pub const Window = struct {
         const o = &self.buffers[1 - t.index];
         if (o.id != 0 and !o.fresh) for (regions) |r| o.missing.add(r);
         self.front = t.index;
+        self.showBuffer(d, b.id, regions);
+    }
+
+    /// Shows buffer `id`, changed in `regions`, and asks when to draw next.
+    pub fn showBuffer(self: *Window, d: *Display, id: u32, regions: []const [4]usize) void {
         if (self.surface) |s| self.dress(d, s);
-        d.request(self.wl_surface, 1, &.{ .{ .object = b.id }, .{ .int = 0 }, .{ .int = 0 } });
+        d.request(self.wl_surface, 1, &.{ .{ .object = id }, .{ .int = 0 }, .{ .int = 0 } });
         for (regions) |region| d.request(self.wl_surface, 9, &.{
             .{ .int = @intCast(region[0]) },             .{ .int = @intCast(region[1]) },
             .{ .int = @intCast(region[2] - region[0]) }, .{ .int = @intCast(region[3] - region[1]) },
@@ -562,6 +572,7 @@ pub const Window = struct {
         self.closed = true;
         if (self.on_close) |cb| cb.func(cb.ctx, self);
         if (self.app.display_conn) |d| {
+            gpu_frames.close(self);
             for (&self.buffers) |*b| self.freeBuffer(d, b);
             self.shadow.close(d);
             if (self.gtk_surface != 0) d.request(self.gtk_surface, gnome.gtk_shell.release, &.{});
