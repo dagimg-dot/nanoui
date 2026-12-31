@@ -383,7 +383,8 @@ pub const Window = struct {
     /// Runs the frame its surface wants, if the compositor is ready for one.
     pub fn takeFrame(self: *Window) void {
         const s = self.surface orelse return;
-        if (!s.wanted or !self.configured or self.callback != 0 or self.closed) return;
+        if (!s.wanted or !self.configured or self.closed) return;
+        if (self.callback != 0 and !(if (self.frames) |*f| f.aheadFor(s) else false)) return;
         s.frame();
     }
 
@@ -391,6 +392,7 @@ pub const Window = struct {
         const self = of(ctx);
         if (e.opcode != 0) return;
         self.callback = 0;
+        if (self.frames) |*f| f.showReady(self);
         self.takeFrame();
         self.dropSpare();
         d.flush();

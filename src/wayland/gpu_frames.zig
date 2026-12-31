@@ -1,6 +1,9 @@
 //! A window drawn by the GPU (`Window.drawOnGpu`): the app may paint first,
 //! the view is drawn over that, and the compositor shows the buffer as it
-//! is. A frame that comes while the last is still to be shown waits.
+//! is. A frame that comes while the last is still to be shown waits, but one
+//! of an animation is drawn ahead and shown the moment the compositor asks:
+//! the GPU's work for it and the compositor's own then needn't fit in one
+//! refresh together.
 //!
 //! Buffers: as many as the compositor holds on to, three at most; after two
 //! quiet seconds only the one on screen is kept.
@@ -44,12 +47,40 @@ pub const Frames = struct {
     slots: [3]Slot = @splat(.{}),
     /// The one last shown.
     front: usize = 0,
+    /// Drawn ahead, for when the compositor asks.
+    ready: ?usize = null,
     last_shown: f64 = 0,
     timer: bool = false,
 
     fn deinit(f: *Frames) void {
         for (&f.slots) |*s| if (s.buffer) |*b| f.gpu.freeBuffer(b);
         f.renderer.deinit();
+    }
+
+    /// Whether a frame can be drawn before the compositor asks for it.
+    pub fn aheadFor(f: *const Frames, s: *const Surface) bool {
+        return f.ready == null and s.ctx.animating;
+    }
+
+    /// Shows the frame drawn ahead, unless the window's size has changed since.
+    pub fn showReady(f: *Frames, window: *Window) void {
+        const i = f.ready orelse return;
+        const s = window.surface orelse return;
+        f.ready = null;
+        const b = f.slots[i].buffer.?;
+        const w, const h = pixelSize(s);
+        if (b.width == w and b.height == h) return f.show(window, i);
+        f.slots[i].busy = false;
+        s.stale = true;
+        s.wanted = true;
+    }
+
+    fn show(f: *Frames, window: *Window, i: usize) void {
+        const b = f.slots[i].buffer.?;
+        f.front = i;
+        f.last_shown = clock.now();
+        window.showBuffer(f.gpu.display orelse return, b.id, &.{.{ 0, 0, b.width, b.height }});
+        dropIdleSoon(window, f);
     }
 
     /// A buffer the compositor doesn't hold: one that fits before one to be made.
@@ -88,17 +119,20 @@ pub fn close(window: *Window) void {
     window.frames = null;
 }
 
-/// Draws the frame the surface just built, and shows it.
+fn pixelSize(s: *const Surface) [2]u32 {
+    return .{ @intFromFloat(@max(1, @round(s.size.w * s.scale))), @intFromFloat(@max(1, @round(s.size.h * s.scale))) };
+}
+
+/// Draws the frame the surface just built, and shows it when it is due.
 pub fn present(s: *Surface, f: *Frames) void {
     const window = s.window;
-    const d = window.app.display_conn orelse return;
+    const early = window.callback != 0;
     // A key's frame may come between two of the compositor's.
-    if (window.callback != 0) {
+    if (early and !f.aheadFor(s)) {
         s.wanted = true;
         return;
     }
-    const w: u32 = @intFromFloat(@max(1, @round(s.size.w * s.scale)));
-    const h: u32 = @intFromFloat(@max(1, @round(s.size.h * s.scale)));
+    const w, const h = pixelSize(s);
     if (f.under == null and !changed(s, w, h)) return;
     const free = f.free(window, w, h) catch |e| {
         std.log.err("nanoui: no {d} x {d} buffer to draw into: {t}: drawing on the CPU", .{ w, h, e });
@@ -123,10 +157,7 @@ pub fn present(s: *Surface, f: *Frames) void {
     gl.api.glFlush();
     remember(s);
     f.slots[i].busy = true;
-    f.front = i;
-    f.last_shown = clock.now();
-    window.showBuffer(d, b.id, &.{.{ 0, 0, w, h }});
-    dropIdleSoon(window, f);
+    if (early) f.ready = i else f.show(window, i);
 }
 
 const Frame = struct {
