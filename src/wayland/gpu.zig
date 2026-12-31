@@ -137,9 +137,14 @@ pub const Gpu = struct {
         if (egl.eglMakeCurrent(g.egl_display, null, null, context) == 0) return error.NoGlContext;
     }
 
+    /// Lets go of the calling thread's context, for another thread to `enter`.
+    pub fn release(g: *const Gpu) void {
+        _ = egl.eglMakeCurrent(g.egl_display, null, null, null);
+    }
+
     /// Ends what `enter` began, on the same thread.
     pub fn leave(g: *const Gpu, context: Context) void {
-        _ = egl.eglMakeCurrent(g.egl_display, null, null, null);
+        g.release();
         _ = egl.eglDestroyContext(g.egl_display, context);
     }
 
